@@ -28,6 +28,7 @@ import { LinkButton, Shell } from "../../Login/styles";
 import { BackState, SlideIn } from "../IndexList";
 import NoteMarkers, { NoteMarker } from "./NoteMarkers";
 import { rememberedThenFresh } from "../../../Api/remembered";
+import { useAudioEngine } from "../useAudioEngine";
 
 /** Hazel labels already start "v1 · WAV 48k", so don't prefix the number twice. */
 const versionName = (v: AudioVersion) =>
@@ -668,6 +669,7 @@ const SongDetail: React.FC = () => {
   const { songId = "" } = useParams();
   const navigate = useNavigate();
   const back = (useLocation().state as BackState | null) ?? {};
+  const [ctx, relaunch] = useAudioEngine();
   return (
     <Page>
       <Shell theme={theme} $wide style={{ maxWidth: "960px" }}>
@@ -680,7 +682,8 @@ const SongDetail: React.FC = () => {
           >
             ← {back.backLabel ?? "All songs"}
           </LinkButton>
-          <SongReview songId={songId} />
+          <SongReview songId={songId} audioContext={ctx} />
+          {relaunch}
         </SlideIn>
       </Shell>
     </Page>

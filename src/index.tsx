@@ -5,6 +5,10 @@ import "./styles.css";
 
 import App from "./App";
 
+// iOS: treat Web Audio as music, so it ignores the silent switch and routes like media (e.g. Bluetooth).
+const audioSession = (navigator as Navigator & { audioSession?: { type: string } }).audioSession;
+if (audioSession) audioSession.type = "playback";
+
 const root = ReactDOM.createRoot(
   document.getElementById("root") as HTMLElement
 );

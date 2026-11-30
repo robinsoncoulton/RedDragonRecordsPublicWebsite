@@ -16,6 +16,7 @@ import { SongReview } from "../Songs/SongDetail";
 import { handoverTime } from "./handover";
 import { cardWidthFor, deckLayout } from "./deckLayout";
 import { useAlbumDownload } from "./useAlbumDownload";
+import { useAudioEngine } from "../useAudioEngine";
 import { formatLength } from "../Songs/groupByAlbum";
 import { rememberedThenFresh } from "../../../Api/remembered";
 
@@ -265,7 +266,7 @@ const Album: React.FC<{
   const { theme } = useTheme();
   const [index, setIndex] = React.useState(start);
   const [autoNext, setAutoNext] = React.useState(true);
-  const [ctx] = React.useState(() => new AudioContext());
+  const [ctx, relaunch] = useAudioEngine();
   const [hovered, setHovered] = React.useState<number | null>(null);
   const [stageWidth, setStageWidth] = React.useState(0);
   const stageRef = React.useRef<HTMLDivElement>(null);
@@ -367,8 +368,6 @@ const Album: React.FC<{
     return () => window.clearInterval(timer);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- reads live values through refs
   }, [ctx]);
-
-  React.useEffect(() => () => void ctx.close(), [ctx]);
 
   const onEnded = () => {
     const { index: i, autoNext: on } = state.current;
@@ -533,6 +532,7 @@ const Album: React.FC<{
             )}
           </div>
         </div>
+        {relaunch}
       </Shell>
     </>
   );
