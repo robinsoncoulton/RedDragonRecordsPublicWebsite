@@ -6,7 +6,8 @@ import Page from "../../../Components/Page";
 import { useTheme } from "../../../Utils/Theme";
 import { getColors } from "../../../Styles/colors";
 import { Theme } from "../../../Utils/Theme/types";
-import { fileStreamUrl, sessions } from "../../../Api/portal";
+import { fileStreamUrl, sessions, SavedMix } from "../../../Api/portal";
+import { isStaff, useSession } from "../../../Api/session";
 import { MultitrackPlayer } from "../../../Components/MultitrackPlayer";
 import { formatTime } from "../../../Components/BeforeAfterPlayer/utils";
 import { FormStatus } from "../../Join/styles";
@@ -53,6 +54,15 @@ const SessionDetail: React.FC = () => {
   const [data, setData] = React.useState<Loaded | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [downloading, setDownloading] = React.useState(false);
+  const { user } = useSession();
+  const saveMixes = async (mixes: SavedMix[]) => {
+    try {
+      const saved = await sessions.setMixes(sessionId, mixes);
+      setData((d) => (d ? { ...d, session: { ...d.session, mixes: saved } } : d));
+    } catch (e) {
+      setError((e as Error).message);
+    }
+  };
 
   React.useEffect(() => {
     sessions.load(sessionId).then(setData, (e: Error) => setError(e.message));
@@ -107,7 +117,10 @@ const SessionDetail: React.FC = () => {
                   <Meta theme={theme}>Preview is compressed; the download is the original files.</Meta>
                 </div>
               </Header>
-              <MultitrackPlayer manifest={m} trackUrl={fileStreamUrl} storageKey={`rdr-mix:${sessionId}`} />
+              <MultitrackPlayer manifest={m} trackUrl={fileStreamUrl} storageKey={`rdr-mix:${sessionId}`}
+                mixes={data.session.mixes ?? []}
+                onSaveMixes={isStaff(user) ? saveMixes : undefined}
+              />
             </>
           )}
         </SlideIn>

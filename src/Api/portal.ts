@@ -274,7 +274,15 @@ export interface MultitrackSession {
   startDate: string | null;
   /** What was done in the session, e.g. "Guitars". */
   clientNotes: string | null;
+  /** Studio-saved mixes; the first is what clients hear by default. */
+  mixes: SavedMix[];
   createdAt: string;
+}
+
+/** `mix` is the player's Mix state (see Components/MultitrackPlayer/mixer.ts). */
+export interface SavedMix {
+  name: string;
+  mix: Record<string, unknown>;
 }
 
 export interface MultitrackTrack {
@@ -341,6 +349,9 @@ export const sessions = {
   /** Staff only. */
   setNote: async (id: string, note: string) =>
     (await api<{ data: MultitrackSession }>(`/projects/${id}`, { clientNotes: note.trim() || null }, "PATCH")).data,
+  /** Staff only. */
+  setMixes: async (id: string, mixes: SavedMix[]) =>
+    (await api<{ data: MultitrackSession }>(`/projects/${id}`, { mixes }, "PATCH")).data.mixes,
   /** A signed link valid for 5 minutes. */
   downloadUrl: async (fileId: string) =>
     (await api<{ data: { url: string } }>(`/files/${fileId}/download`, {})).data.url,

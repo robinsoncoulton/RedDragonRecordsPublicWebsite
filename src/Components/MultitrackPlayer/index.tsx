@@ -4,7 +4,7 @@ import { designTokens } from "../../DesignSystem";
 import { getColors } from "../../Styles/colors";
 import { useTheme } from "../../Utils/Theme";
 import { Theme } from "../../Utils/Theme/types";
-import { MultitrackManifest, MultitrackTrack } from "../../Api/portal";
+import { MultitrackManifest, MultitrackTrack, SavedMix } from "../../Api/portal";
 import { formatTime } from "../BeforeAfterPlayer/utils";
 import { EngineState, LoopRange, MultitrackEngine } from "./engine";
 import { GroupMix, Mix, TrackMix, defaultMix, dbToGain, mergeMix, trackGains } from "./mixer";
@@ -278,6 +278,8 @@ const PanKnob: React.FC<{ label: string; value: number; onChange: (pan: number) 
   );
 };
 
+const FLAT = "\u0000flat";
+
 const loadMix = (key: string): Partial<Mix> | null => {
   try {
     return JSON.parse(localStorage.getItem(key) ?? "null");
@@ -289,13 +291,46 @@ const loadMix = (key: string): Partial<Mix> | null => {
 export const MultitrackPlayer: React.FC<{
   manifest: MultitrackManifest;
   trackUrl: (assetId: string) => string;
-  /** Where this viewer's mix is remembered (per browser). */
+  /** Where this viewer's own tweaks are remembered (per browser). */
   storageKey: string;
-}> = ({ manifest, trackUrl, storageKey }) => {
+  /** Studio mixes; the first is the default for anyone who hasn't changed anything. */
+  mixes: SavedMix[];
+  /** Staff only: persist the studio mixes. */
+  onSaveMixes?: (mixes: SavedMix[]) => Promise<void>;
+}> = ({ manifest, trackUrl, storageKey, mixes, onSaveMixes }) => {
   const { theme } = useTheme();
   const { tracks, proxy } = manifest;
   const duration = proxy.frames / proxy.sampleRate;
-  const [mix, setMix] = React.useState<Mix>(() => mergeMix(tracks, loadMix(storageKey)));
+  const [mix, setMixState] = React.useState<Mix>(() => mergeMix(tracks, loadMix(storageKey) ?? (mixes[0]?.mix as Partial<Mix>)));
+  // Which studio mix is loaded; "" once the viewer has their own tweaks (kept in localStorage).
+  const [selected, setSelected] = React.useState(() => (loadMix(storageKey) ? "" : mixes[0]?.name ?? FLAT));
+  const setMix: typeof setMixState = (next) => {
+    setSelected("");
+    setMixState(next);
+  };
+  const [saving, setSaving] = React.useState(false);
+  const choose = (name: string) => {
+    const saved = mixes.find((m) => m.name === name);
+    setMixState(saved ? mergeMix(tracks, saved.mix as Partial<Mix>) : defaultMix(tracks));
+    setSelected(name);
+  };
+  const saveMixes = async (next: SavedMix[], select: string) => {
+    if (!onSaveMixes) return;
+    setSaving(true);
+    try {
+      await onSaveMixes(next);
+      setSelected(select);
+    } finally {
+      setSaving(false);
+    }
+  };
+  const saveAs = () => {
+    const name = window.prompt("Save this mix as", selected && selected !== FLAT ? selected : "Studio mix")?.trim();
+    if (!name) return;
+    const i = mixes.findIndex((m) => m.name === name);
+    const entry = { name, mix: mix as unknown as SavedMix["mix"] };
+    saveMixes(i >= 0 ? mixes.map((m, j) => (j === i ? entry : m)) : [...mixes, entry], name);
+  };
   const [engineState, setEngineState] = React.useState<EngineState>("paused");
   const [loop, setLoop] = React.useState<LoopRange>(null);
   const [dragLoop, setDragLoop] = React.useState<LoopRange>(null);
@@ -351,10 +386,15 @@ export const MultitrackPlayer: React.FC<{
     }
     for (const [group, gm] of Object.entries(mix.groups)) engine.setBusPan(group, gm.pan);
     engine.setMasterGain(dbToGain(mix.masterDb));
+  }, [mix, tracks]);
+
+  // Only the viewer's own tweaks are remembered, so a studio mix updated later still reaches them.
+  React.useEffect(() => {
     try {
-      localStorage.setItem(storageKey, JSON.stringify(mix));
+      if (selected) localStorage.removeItem(storageKey);
+      else localStorage.setItem(storageKey, JSON.stringify(mix));
     } catch {}
-  }, [mix, tracks, storageKey]);
+  }, [mix, selected, storageKey]);
 
   React.useEffect(() => engineRef.current?.setLoop(loop), [loop]);
 
@@ -437,9 +477,41 @@ export const MultitrackPlayer: React.FC<{
         ) : (
           <Status theme={theme}>Drag the timeline to loop</Status>
         )}
-        <Toggle theme={theme} type="button" onClick={() => setMix(defaultMix(tracks))}>
-          Reset mixer
-        </Toggle>
+        <Label>
+          Mix
+          <select value={selected} onChange={(e) => choose(e.target.value)} aria-label="Load a mix">
+            {selected === "" ? <option value="">Your changes</option> : null}
+            {mixes.map((m, i) => (
+              <option key={m.name} value={m.name}>
+                {m.name}
+                {i === 0 && mixes.length > 1 ? " (default)" : ""}
+              </option>
+            ))}
+            <option value={FLAT}>Flat (all faders at 0 dB)</option>
+          </select>
+        </Label>
+        {onSaveMixes ? (
+          <>
+            <Toggle theme={theme} type="button" disabled={saving} onClick={saveAs} title="Clients hear the first saved mix by default">
+              Save mix…
+            </Toggle>
+            {mixes.findIndex((m) => m.name === selected) > 0 ? (
+              <Toggle theme={theme} type="button" disabled={saving} onClick={() => saveMixes([mixes.find((m) => m.name === selected)!, ...mixes.filter((m) => m.name !== selected)], selected)}>
+                Make default
+              </Toggle>
+            ) : null}
+            {mixes.some((m) => m.name === selected) ? (
+              <Toggle
+                theme={theme}
+                type="button"
+                disabled={saving}
+                onClick={() => window.confirm(`Delete the mix “${selected}”?`) && saveMixes(mixes.filter((m) => m.name !== selected), "")}
+              >
+                Delete mix
+              </Toggle>
+            ) : null}
+          </>
+        ) : null}
         {status ? <Status theme={theme} role="status">{status}</Status> : null}
       </Transport>
 
