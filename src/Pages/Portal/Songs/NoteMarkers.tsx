@@ -85,9 +85,22 @@ const Bubble = styled.span<ThemedElementProps & { $align: "left" | "center" | "r
   font-size: ${designTokens.fontSize.sm};
   line-height: 1.35;
   text-align: left;
-  pointer-events: none;
+  pointer-events: auto;
+  cursor: default;
   transform: translate(var(--bubble-x), 0);
   animation: ${pop} 160ms ${designTokens.easing.out} both;
+
+  & > [data-close] {
+    float: right;
+    margin: -2px -4px 0 ${designTokens.spacing.sm};
+    padding: 0 4px;
+    cursor: pointer;
+    opacity: 0.6;
+  }
+
+  & > [data-close]:hover {
+    opacity: 1;
+  }
 
   /* Tail pointing at the avatar. */
   &::after {
@@ -125,9 +138,12 @@ const NoteMarkers: React.FC<{
   onOpen: (marker: NoteMarker) => void;
 }> = ({ theme, durationMs, currentMs, activeRow, rowHeight, markers, activeId, onOpen }) => {
   const [hovered, setHovered] = React.useState<string | null>(null);
+  // Closed with ✕ or Escape; stays closed until hovered again or another note comes up.
+  const [dismissed, setDismissed] = React.useState<string | null>(null);
   if (!durationMs) return null;
   const atPlayhead = noteAtPlayhead(markers.filter((m) => m.row === activeRow), currentMs);
-  const shown = hovered ?? atPlayhead?.id ?? null;
+  const next = hovered ?? atPlayhead?.id ?? null;
+  const shown = next === dismissed ? null : next;
   return (
     <>
       {markers.map((m) => {
@@ -141,7 +157,11 @@ const NoteMarkers: React.FC<{
             $dimmed={m.row !== activeRow}
             style={{ left: `${pct}%`, top: m.row * rowHeight + (rowHeight - MARKER_PX) / 2 }}
             aria-label={`Note by ${m.author} at ${formatTime(m.timestampMs / 1000)}: ${m.content}`}
-            onMouseEnter={() => setHovered(m.id)}
+            onMouseEnter={() => {
+              setHovered(m.id);
+              setDismissed(null);
+            }}
+            onKeyDown={(e) => e.key === "Escape" && setDismissed(m.id)}
             onMouseLeave={() => setHovered(null)}
             onFocus={() => setHovered(m.id)}
             onBlur={() => setHovered(null)}
@@ -154,7 +174,12 @@ const NoteMarkers: React.FC<{
                 theme={theme}
                 $align={pct < 20 ? "left" : pct > 80 ? "right" : "center"}
                 role="status"
+                // Inside the marker button, so keep a click here from also jumping the player.
+                onClick={(e) => e.stopPropagation()}
               >
+                <span data-close aria-hidden="true" title="Dismiss" onClick={() => setDismissed(m.id)}>
+                  ✕
+                </span>
                 <strong>{m.author}</strong> · {formatTime(m.timestampMs / 1000)}
                 <br />
                 {m.content}

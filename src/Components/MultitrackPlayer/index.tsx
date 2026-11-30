@@ -340,6 +340,11 @@ const MarkerLane = styled.div`
   height: 26px;
   z-index: 1;
 
+  /* A note bubble pops up over the ruler and the sticky transport. */
+  &:has([role="status"]) {
+    z-index: 3;
+  }
+
   @media (max-width: 640px) {
     grid-column: 1;
   }
