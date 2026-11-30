@@ -260,3 +260,88 @@ export const invitations = {
     ).data,
   accept: (token: string) => api(`/invitations/${encodeURIComponent(token)}/accept`, {}),
 };
+
+// --- Multitrack sessions -------------------------------------------------
+// A session is a "recording_session" project published by Server/scripts/publish-multitracks.mjs:
+// Opus previews + manifest.json + one ZIP of the original WAVs. Drafts are still uploading.
+
+export interface MultitrackSession {
+  id: string;
+  organisationId: string;
+  /** The song. */
+  title: string;
+  /** Recording date, YYYY-MM-DD. */
+  startDate: string | null;
+  /** What was done in the session, e.g. "Guitars". */
+  clientNotes: string | null;
+  createdAt: string;
+}
+
+export interface MultitrackTrack {
+  id: string;
+  name: string;
+  group: string;
+  file: string;
+  channels: number;
+  rmsDb: number | null;
+  peakDb: number | null;
+  assetId: string;
+  chunks: number[];
+  /** Base64, one byte (0–255) per 1/peaksPerSecond s. */
+  peaks: string;
+}
+
+export interface MultitrackManifest {
+  schemaVersion: 1;
+  artist: string;
+  song: string;
+  recordedOn: string;
+  source: { sampleRate: number; bitDepth: number | null; frames: number };
+  proxy: { codec: "opus"; sampleRate: number; frames: number; chunkFrames: number; prerollFrames: number; peaksPerSecond: number };
+  tracks: MultitrackTrack[];
+  archive: { assetId: string; filename: string; sizeBytes: number };
+}
+
+interface PortalFile {
+  id: string;
+  category: string;
+  filename: string;
+  sizeBytes: number;
+  download: { allowed: boolean; reason?: string };
+}
+
+export const fileStreamUrl = (fileId: string) => `${API_URL}/files/${fileId}/stream`;
+
+const isSession = (p: MultitrackSession & { type: string; status: string }) =>
+  p.type === "recording_session" && p.status !== "draft";
+
+export const sessions = {
+  /** Newest first. */
+  list: async (organisationId?: string) =>
+    (
+      await allPages<MultitrackSession & { type: string; status: string }>(
+        organisationId ? `/projects?organisationId=${organisationId}` : "/projects"
+      )
+    )
+      .filter(isSession)
+      .sort((a, b) => (b.startDate ?? b.createdAt).localeCompare(a.startDate ?? a.createdAt)),
+  load: async (id: string) => {
+    const [session, files] = await Promise.all([
+      api<{ data: MultitrackSession }>(`/projects/${id}`).then((r) => r.data),
+      api<{ data: PortalFile[] }>(`/projects/${id}/files`).then((r) => r.data),
+    ]);
+    const manifestFile = files.find((f) => f.category === "document" && f.filename === "manifest.json");
+    if (!manifestFile) throw new ApiError(404, "NOT_FOUND", "This session is still being uploaded.");
+    const res = await fetch(fileStreamUrl(manifestFile.id), { credentials: "include" });
+    if (!res.ok) throw new ApiError(res.status, "UNKNOWN", "Couldn't load the session.");
+    const manifest = (await res.json()) as MultitrackManifest;
+    const archive = files.find((f) => f.id === manifest.archive.assetId) ?? null;
+    return { session, manifest, archive };
+  },
+  /** Staff only. */
+  setNote: async (id: string, note: string) =>
+    (await api<{ data: MultitrackSession }>(`/projects/${id}`, { clientNotes: note.trim() || null }, "PATCH")).data,
+  /** A signed link valid for 5 minutes. */
+  downloadUrl: async (fileId: string) =>
+    (await api<{ data: { url: string } }>(`/files/${fileId}/download`, {})).data.url,
+};

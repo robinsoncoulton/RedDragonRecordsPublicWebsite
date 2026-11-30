@@ -20,6 +20,7 @@ import { FormStatus, TextInput } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
 import { Meta, PortalTitle, SectionTitle, SlideIn, Sweep, useSweep } from "../IndexList";
 import { SongsByAlbum } from "../Songs";
+import { SessionsBySong, useSessionList } from "../Sessions";
 
 const People = styled.ul`
   list-style: none;
@@ -89,6 +90,7 @@ const ClientDetail: React.FC = () => {
   const { go, sweepProps } = useSweep();
   const [client, setClient] = React.useState<Client | null>(null);
   const [songs, setSongs] = React.useState<LibrarySong[] | null>(null);
+  const sessionList = useSessionList(clientId);
   const [members, setMembers] = React.useState<ClientMember[]>([]);
   const [invites, setInvites] = React.useState<Invitation[]>([]);
   const [email, setEmail] = React.useState("");
@@ -159,6 +161,14 @@ const ClientDetail: React.FC = () => {
                 empty="No songs for this client yet."
                 onPlayAlbum={(id, song) => go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`, backState)}
                 onOpen={(item) => go(`/portal/songs/${item.id}`, backState)}
+              />
+
+              <SectionTitle>Sessions</SectionTitle>
+              <SessionsBySong
+                list={sessionList.list}
+                empty="No multitrack sessions for this client yet."
+                onOpen={(id) => go(`/portal/sessions/${id}`, backState)}
+                onChange={sessionList.update}
               />
 
               <SectionTitle>People</SectionTitle>
