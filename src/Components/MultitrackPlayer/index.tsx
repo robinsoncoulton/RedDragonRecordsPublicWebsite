@@ -260,22 +260,63 @@ const Fader: React.FC<{ label: string; value: number; onChange: (db: number) => 
   />
 );
 
-const PanKnob: React.FC<{ label: string; value: number; onChange: (pan: number) => void }> = ({ label, value, onChange }) => {
+const Knob = styled.div<{ theme: Theme }>`
+  display: inline-flex;
+  border-radius: 50%;
+  cursor: ns-resize;
+  touch-action: none;
+
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).accent};
+  }
+`;
+
+const KNOB_STEP: Record<string, number> = { ArrowUp: 0.05, ArrowRight: 0.05, ArrowDown: -0.05, ArrowLeft: -0.05 };
+
+/** Logic-style pan knob: drag up/down, arrow keys, double-click to centre. The arc runs from 12 o'clock to the pan, ±135°. */
+const PanKnob: React.FC<{ theme: Theme; label: string; value: number; colour: string; onChange: (pan: number) => void }> = ({ theme, label, value, colour, onChange }) => {
   const text = value === 0 ? "Centre" : `${Math.round(Math.abs(value) * 100)}% ${value < 0 ? "L" : "R"}`;
+  const drag = React.useRef<{ y: number; v: number } | null>(null);
+  const set = (v: number) => onChange(Math.round(Math.max(-1, Math.min(1, v)) * 20) / 20);
+  const at = (r: number, deg: number) => {
+    const rad = ((deg - 90) * Math.PI) / 180;
+    return `${12 + r * Math.cos(rad)} ${12 + r * Math.sin(rad)}`;
+  };
+  const deg = value * 135;
   return (
-    <input
-      type="range"
-      min={-1}
-      max={1}
-      step={0.05}
-      value={value}
+    <Knob
+      theme={theme}
+      role="slider"
+      tabIndex={0}
       aria-label={label}
+      aria-valuemin={-1}
+      aria-valuemax={1}
+      aria-valuenow={value}
       aria-valuetext={text}
       title={text}
-      style={{ width: "3.5rem" }}
-      onChange={(e) => onChange(Number(e.target.value))}
+      onPointerDown={(e) => {
+        e.currentTarget.setPointerCapture(e.pointerId);
+        drag.current = { y: e.clientY, v: value };
+      }}
+      onPointerMove={(e) => drag.current && set(drag.current.v + (drag.current.y - e.clientY) / 100)}
+      onPointerUp={() => (drag.current = null)}
+      onPointerCancel={() => (drag.current = null)}
       onDoubleClick={() => onChange(0)}
-    />
+      onKeyDown={(e) => {
+        if (e.key in KNOB_STEP) set(value + KNOB_STEP[e.key]);
+        else if (e.key === "Home") onChange(0);
+        else return;
+        e.preventDefault();
+      }}
+    >
+      <svg viewBox="0 0 24 24" width="26" height="26" aria-hidden="true">
+        <circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" strokeOpacity="0.25" strokeWidth="2.5" />
+        {value === 0 ? null : (
+          <path d={`M ${at(9, 0)} A 9 9 0 0 ${value > 0 ? 1 : 0} ${at(9, deg)}`} fill="none" stroke={colour} strokeWidth="2.5" />
+        )}
+        <path d={`M ${at(2, deg)} L ${at(7, deg)}`} stroke="currentColor" strokeWidth="2" strokeLinecap="round" />
+      </svg>
+    </Knob>
   );
 };
 
@@ -445,7 +486,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
   const setGroup = (name: string, patch: Partial<GroupMix>) =>
     setMix((m) => ({ ...m, groups: { ...m.groups, [name]: { ...m.groups[name], ...patch } } }));
 
-  // Ruler: click to seek, drag to set a loop.
+  // Ruler: click to seek, drag to set a loop, click the loop to clear it.
   const timeAt = (e: React.PointerEvent<HTMLElement>) => {
     const r = e.currentTarget.getBoundingClientRect();
     return Math.max(0, Math.min(duration, ((e.clientX - r.left) / r.width) * duration));
@@ -463,8 +504,11 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
     },
     onPointerUp: (e: React.PointerEvent<HTMLDivElement>) => {
       if (dragFrom.current === null) return;
+      const t = timeAt(e);
       if (dragLoop) setLoop(dragLoop);
-      else engineRef.current?.seek(timeAt(e));
+      // Like Logic's cycle bar: a click on the yellow region turns the loop off.
+      else if (loop && t >= loop.start && t <= loop.end) setLoop(null);
+      else engineRef.current?.seek(t);
       dragFrom.current = null;
       setDragLoop(null);
     },
@@ -494,10 +538,6 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
           <span><i /></span>
           <span><i /></span>
         </Meter>
-        <Label title="In A/B, play each mic at the group's average level. Playback only; the files are untouched.">
-          <input type="checkbox" checked={mix.matchLevels} onChange={(e) => setMix((m) => ({ ...m, matchLevels: e.target.checked }))} />
-          Level-match A/B
-        </Label>
         {loop ? (
           <Toggle theme={theme} type="button" $on onClick={() => setLoop(null)} aria-label="Clear loop">
             Loop {formatTime(loop.start)}–{formatTime(loop.end)} ✕
@@ -570,15 +610,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
                     <Toggle theme={theme} type="button" $on={gm.mute} $tone="#d9893b" aria-pressed={gm.mute} aria-label={`Mute ${group.name}`} onClick={() => setGroup(group.name, { mute: !gm.mute })}>M</Toggle>
                     <Toggle theme={theme} type="button" $on={gm.solo} $tone="#c9b458" aria-pressed={gm.solo} aria-label={`Solo ${group.name}`} onClick={() => setGroup(group.name, { solo: !gm.solo })}>S</Toggle>
                     <Fader label={`${group.name} bus volume`} value={gm.volumeDb} onChange={(volumeDb) => setGroup(group.name, { volumeDb })} />
-                    <PanKnob label={`${group.name} bus pan`} value={gm.pan} onChange={(pan) => setGroup(group.name, { pan })} />
-                    <span role="group" aria-label={`Compare ${group.name} mics`} style={{ display: "flex", flexWrap: "wrap", gap: 4 }}>
-                      <Toggle theme={theme} type="button" $on={gm.compare === null} aria-pressed={gm.compare === null} onClick={() => setGroup(group.name, { compare: null })} title="Play all mics in this group">All</Toggle>
-                      {group.tracks.map((t, i) => (
-                        <Toggle key={t.id} theme={theme} type="button" $on={gm.compare === t.id} $tone={group.colour} aria-pressed={gm.compare === t.id} onClick={() => setGroup(group.name, { compare: t.id })} title={`Hear only ${t.name}`}>
-                          {String.fromCharCode(65 + i)}
-                        </Toggle>
-                      ))}
-                    </span>
+                    <PanKnob theme={theme} colour={group.colour} label={`${group.name} bus pan`} value={gm.pan} onChange={(pan) => setGroup(group.name, { pan })} />
                   </Strip>
                   <WaveCell onPointerDown={(e) => engineRef.current?.seek(timeAt(e))}>
                     <Waveform peaks={busWaves[group.name]} colour={group.colour} dim={group.tracks.every((t) => gains[t.id] === 0)} />
@@ -587,12 +619,12 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
               )}
               {gm.collapsed && !single
                 ? null
-                : group.tracks.map((t, i) => (
+                : group.tracks.map((t) => (
                     <TrackRow
                       key={t.id}
                       theme={theme}
                       track={t}
-                      label={single ? t.name : `${String.fromCharCode(65 + i)} · ${t.name}`}
+                      label={t.name}
                       mix={mix.tracks[t.id]}
                       colour={group.colour}
                       peaks={peaks[t.id]}
@@ -646,7 +678,7 @@ const TrackRow: React.FC<{
       <Toggle theme={theme} type="button" $on={mix.solo} $tone="#c9b458" aria-pressed={mix.solo} aria-label={`Solo ${track.name}`} onClick={() => onChange({ solo: !mix.solo })}>S</Toggle>
       <Toggle theme={theme} type="button" $on={mix.invert} aria-pressed={mix.invert} aria-label={`Invert polarity of ${track.name}`} title="Invert polarity" onClick={() => onChange({ invert: !mix.invert })}>Ø</Toggle>
       <Fader label={`${track.name} volume`} value={mix.volumeDb} onChange={(volumeDb) => onChange({ volumeDb })} />
-      <PanKnob label={`${track.name} pan`} value={mix.pan} onChange={(pan) => onChange({ pan })} />
+      <PanKnob theme={theme} colour={colour} label={`${track.name} pan`} value={mix.pan} onChange={(pan) => onChange({ pan })} />
     </Strip>
     <WaveCell onPointerDown={onSeek}>
       <Waveform peaks={peaks} colour={colour} dim={silent} />

@@ -31,17 +31,6 @@ test("group and track volumes add in dB", () => {
   expect(trackGains(tracks, mix).sm57).toBeCloseTo(10 ** (-12 / 20));
 });
 
-test("A/B compare plays one mic of the group, level-matched to the group average", () => {
-  const mix = defaultMix(tracks);
-  mix.groups.Gtr.compare = "md421";
-  const g = trackGains(tracks, mix);
-  expect(g.sm57).toBe(0);
-  expect(g.md421).toBeCloseTo(10 ** (4 / 20)); // average -16, mic -20 → +4 dB
-  expect(g.kick).toBe(1);
-  mix.matchLevels = false;
-  expect(trackGains(tracks, mix).md421).toBe(1);
-});
-
 test("saved mixes survive new tracks", () => {
   const mix = mergeMix([...tracks, { id: "vox", group: "Vox", rmsDb: null }], { tracks: { sm57: { volumeDb: -3 } } as never, masterDb: -10 });
   expect(mix.tracks.sm57.volumeDb).toBe(-3);
