@@ -1,4 +1,4 @@
-import { defaultMix, mergeMix, trackGains } from "./mixer";
+import { defaultMix, isDI, mergeMix, trackGains } from "./mixer";
 
 const tracks = [
   { id: "sm57", group: "Gtr", rmsDb: -12 },
@@ -47,4 +47,11 @@ test("saved mixes survive new tracks", () => {
   expect(mix.tracks.sm57.volumeDb).toBe(-3);
   expect(mix.tracks.vox.volumeDb).toBe(0);
   expect(mix.masterDb).toBe(-10);
+});
+
+test("DI tracks start muted; DI only counts as a whole word", () => {
+  expect(["Bass DI.wav", "DI - Bass.wav", "Bass - DI.wav", "Gtr DI 2.wav", "bass di.wav"].map(isDI)).toEqual([true, true, true, true, true]);
+  expect(["Recording.wav", "Guitar - Dirt.wav", "Bass_DI.wav", "Studio.wav"].map(isDI)).toEqual([false, false, false, false]);
+  const mix = defaultMix([{ id: "di", group: "Bass", rmsDb: null, file: "Bass - DI.wav" }, { id: "amp", group: "Bass", rmsDb: null, file: "Bass - Amp.wav" }]);
+  expect([mix.tracks.di.mute, mix.tracks.amp.mute]).toEqual([true, false]);
 });

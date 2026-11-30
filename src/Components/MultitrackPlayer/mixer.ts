@@ -11,7 +11,10 @@ export type Mix = {
   matchLevels: boolean;
 };
 
-export type MixTrack = { id: string; group: string; rmsDb: number | null };
+export type MixTrack = { id: string; group: string; rmsDb: number | null; file?: string };
+
+/** DI tracks start muted: "DI" as a whole word in the filename ("Bass DI.wav", "DI - Bass.wav"), not inside one ("Recording"). */
+export const isDI = (file = "") => /(^|\s)DI(\s|$)/i.test(file.replace(/\.[^.]+$/, ""));
 
 /** Summing many mics at unity clips easily; start the master lower. */
 export const DEFAULT_MASTER_DB = -6;
@@ -22,7 +25,7 @@ export const dbToGain = (db: number) => (db <= -60 ? 0 : 10 ** (db / 20));
 export function defaultMix(tracks: MixTrack[]): Mix {
   const mix: Mix = { tracks: {}, groups: {}, masterDb: DEFAULT_MASTER_DB, matchLevels: true };
   for (const t of tracks) {
-    mix.tracks[t.id] = { volumeDb: 0, pan: 0, mute: false, solo: false, invert: false };
+    mix.tracks[t.id] = { volumeDb: 0, pan: 0, mute: isDI(t.file), solo: false, invert: false };
     mix.groups[t.group] ??= { volumeDb: 0, pan: 0, mute: false, solo: false, collapsed: false, compare: null };
   }
   return mix;
