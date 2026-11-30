@@ -7,7 +7,7 @@ import { MultitrackSession, sessions } from "../../../Api/portal";
 import { isStaff, useSession } from "../../../Api/session";
 import { FormStatus, TextInput } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
-import { IndexList, Meta, PortalTitle, Sweep, useSweep } from "../IndexList";
+import { Fold, IndexList, Meta, PortalTitle, Sweep, updatedLabel, useSweep } from "../IndexList";
 
 const SongTitle = styled.h3`
   margin: ${designTokens.spacing.xl} 0 ${designTokens.spacing.sm};
@@ -38,7 +38,9 @@ export const SessionsBySong: React.FC<{
   empty: string;
   onOpen: (id: string) => void;
   onChange: (updated: MultitrackSession) => void;
-}> = ({ list, empty, onOpen, onChange }) => {
+  /** Songs start closed (the client page). */
+  collapsible?: boolean;
+}> = ({ list, empty, onOpen, onChange, collapsible }) => {
   const { theme } = useTheme();
   const { user } = useSession();
   const [editing, setEditing] = React.useState<{ id: string; note: string } | null>(null);
@@ -65,8 +67,22 @@ export const SessionsBySong: React.FC<{
       {songs.map((song) => {
         const songSessions = list.filter((s) => s.title === song);
         return (
-          <section key={song}>
-            <SongTitle>{song}</SongTitle>
+          <Fold
+            key={song}
+            collapsible={collapsible}
+            header={(chevron) => (
+              <>
+                <SongTitle>
+                  {chevron}
+                  {song}
+                </SongTitle>
+                <Meta theme={theme}>
+                  {songSessions.length} {songSessions.length === 1 ? "session" : "sessions"} ·{" "}
+                  {updatedLabel(songSessions.map((s) => s.updatedAt).sort().pop())}
+                </Meta>
+              </>
+            )}
+          >
             <IndexList
               items={songSessions.map((s, i) => ({
                 id: s.id,
@@ -105,7 +121,7 @@ export const SessionsBySong: React.FC<{
                 </Meta>
               )
             ) : null}
-          </section>
+          </Fold>
         );
       })}
       {error ? (

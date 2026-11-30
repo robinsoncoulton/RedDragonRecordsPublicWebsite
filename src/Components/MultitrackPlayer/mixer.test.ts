@@ -1,4 +1,4 @@
-import { defaultMix, isDI, mergeMix, trackGains } from "./mixer";
+import { busPeaks, defaultMix, isDI, mergeMix, trackGains } from "./mixer";
 
 const tracks = [
   { id: "sm57", group: "Gtr", rmsDb: -12 },
@@ -54,4 +54,12 @@ test("DI tracks start muted; DI only counts as a whole word", () => {
   expect(["Recording.wav", "Guitar - Dirt.wav", "Bass_DI.wav", "Studio.wav"].map(isDI)).toEqual([false, false, false, false]);
   const mix = defaultMix([{ id: "di", group: "Bass", rmsDb: null, file: "Bass - DI.wav" }, { id: "amp", group: "Bass", rmsDb: null, file: "Bass - Amp.wav" }]);
   expect([mix.tracks.di.mute, mix.tracks.amp.mute]).toEqual([true, false]);
+});
+
+test("bus waveform: loudest live track per bin at its gain; all muted shows the outline", () => {
+  const peaks = { a: Uint8Array.from([100, 200]), b: Uint8Array.from([150, 50]) };
+  const ab = [{ id: "a" }, { id: "b" }];
+  expect(Array.from(busPeaks(ab, peaks, { a: 1, b: 0.5 }))).toEqual([100, 200]);
+  expect(Array.from(busPeaks(ab, peaks, { a: 0, b: -1 }))).toEqual([150, 50]);
+  expect(Array.from(busPeaks(ab, peaks, { a: 0, b: 0 }))).toEqual([150, 200]);
 });

@@ -53,6 +53,46 @@ export const Meta = styled.span<ThemedElementProps>`
   overflow-wrap: anywhere;
 `;
 
+/** "Updated 30 Nov 2026". */
+export const updatedLabel = (iso: string | undefined) =>
+  iso ? `updated ${new Date(iso).toLocaleDateString(undefined, { day: "numeric", month: "short", year: "numeric" })}` : "";
+
+const FoldSummary = styled.summary`
+  cursor: pointer;
+  list-style: none;
+
+  &::-webkit-details-marker {
+    display: none;
+  }
+
+  [data-chevron] {
+    display: inline-block;
+    transition: transform ${designTokens.duration.fast} ${designTokens.easing.standard};
+  }
+
+  details[open] > & [data-chevron] {
+    transform: rotate(90deg);
+  }
+`;
+
+/** A titled group of rows; with `collapsible` it starts closed and the header toggles it. */
+export const Fold: React.FC<{ collapsible?: boolean; header: (chevron: React.ReactNode) => React.ReactNode; children: React.ReactNode }> = ({
+  collapsible,
+  header,
+  children,
+}) =>
+  collapsible ? (
+    <details>
+      <FoldSummary>{header(<span data-chevron aria-hidden="true">▸ </span>)}</FoldSummary>
+      {children}
+    </details>
+  ) : (
+    <section>
+      {header(null)}
+      {children}
+    </section>
+  );
+
 export const Sweep = styled.div<{ $leaving: boolean }>`
   transition: transform ${EXIT_MS}ms ${designTokens.easing.in},
     opacity ${EXIT_MS}ms ${designTokens.easing.in};

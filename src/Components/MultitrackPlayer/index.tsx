@@ -7,7 +7,7 @@ import { Theme } from "../../Utils/Theme/types";
 import { MultitrackManifest, MultitrackTrack, SavedMix } from "../../Api/portal";
 import { formatTime } from "../BeforeAfterPlayer/utils";
 import { EngineState, LoopRange, MultitrackEngine } from "./engine";
-import { GroupMix, Mix, TrackMix, defaultMix, dbToGain, mergeMix, trackGains } from "./mixer";
+import { GroupMix, Mix, TrackMix, busPeaks, defaultMix, dbToGain, mergeMix, trackGains } from "./mixer";
 
 // Muted, distinguishable group colours that sit on the dark studio background.
 const GROUP_COLOURS = ["#c8463c", "#d9893b", "#c9b458", "#6f9b5a", "#3f8f8b", "#4f78a8", "#7d62a8", "#a85a86"];
@@ -119,6 +119,7 @@ const Ruler = styled.div<{ theme: Theme }>`
 
 const Tick = styled.span`
   position: absolute;
+  z-index: 1;
   bottom: 2px;
   padding-left: 3px;
   border-left: 1px solid currentColor;
@@ -129,8 +130,8 @@ const LoopShade = styled.div<{ theme: Theme }>`
   position: absolute;
   top: 0;
   bottom: 0;
-  background: ${({ theme }) => getColors(theme).accent};
-  opacity: 0.18;
+  background: #e8c547;
+  opacity: 0.5;
   pointer-events: none;
 `;
 
@@ -288,7 +289,22 @@ const loadMix = (key: string): Partial<Mix> | null => {
   }
 };
 
-export const MultitrackPlayer: React.FC<{
+/** For pages that drive the player (session notes). Times in seconds. */
+export type MultitrackPlayerHandle = { position: () => number; seek: (s: number) => void; pause: () => void };
+
+/** Note markers sit in this lane, under the ruler (rendered into it by the page). */
+const MarkerLane = styled.div`
+  grid-column: 2;
+  position: relative;
+  height: 26px;
+  z-index: 1;
+
+  @media (max-width: 640px) {
+    grid-column: 1;
+  }
+`;
+
+export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
   manifest: MultitrackManifest;
   trackUrl: (assetId: string) => string;
   /** Where this viewer's own tweaks are remembered (per browser). */
@@ -297,7 +313,9 @@ export const MultitrackPlayer: React.FC<{
   mixes: SavedMix[];
   /** Staff only: persist the studio mixes. */
   onSaveMixes?: (mixes: SavedMix[]) => Promise<void>;
-}> = ({ manifest, trackUrl, storageKey, mixes, onSaveMixes }) => {
+  /** Receives the marker lane element, for the page to render note markers into. */
+  laneRef?: (el: HTMLDivElement | null) => void;
+}>(({ manifest, trackUrl, storageKey, mixes, onSaveMixes, laneRef }, ref) => {
   const { theme } = useTheme();
   const { tracks, proxy } = manifest;
   const duration = proxy.frames / proxy.sampleRate;
@@ -398,6 +416,12 @@ export const MultitrackPlayer: React.FC<{
 
   React.useEffect(() => engineRef.current?.setLoop(loop), [loop]);
 
+  React.useImperativeHandle(ref, () => ({
+    position: () => engineRef.current?.position() ?? 0,
+    seek: (t) => engineRef.current?.seek(t),
+    pause: () => engineRef.current?.pause(),
+  }));
+
   const toggle = React.useCallback(() => {
     const engine = engineRef.current;
     if (!engine) return;
@@ -448,7 +472,11 @@ export const MultitrackPlayer: React.FC<{
 
   const shownLoop = dragLoop ?? loop;
   const tickStep = [5, 10, 15, 30, 60, 120, 300, 600].find((s) => duration / s <= 12) ?? 1200;
-  const gains = trackGains(tracks, mix);
+  const gains = React.useMemo(() => trackGains(tracks, mix), [tracks, mix]);
+  const busWaves = React.useMemo(
+    () => Object.fromEntries(groups.filter((g) => g.tracks.length > 1).map((g) => [g.name, busPeaks(g.tracks, peaks, gains)])),
+    [groups, peaks, gains]
+  );
   const status = { paused: "", buffering: "Loading…", playing: "", error: engineRef.current?.error ?? "Playback failed" }[engineState];
 
   return (
@@ -524,6 +552,7 @@ export const MultitrackPlayer: React.FC<{
           ))}
           {shownLoop ? <LoopShade theme={theme} style={{ left: `${(shownLoop.start / duration) * 100}%`, width: `${((shownLoop.end - shownLoop.start) / duration) * 100}%` }} /> : null}
         </Ruler>
+        {laneRef ? <MarkerLane ref={laneRef} /> : null}
 
         {groups.map((group) => {
           const gm = mix.groups[group.name];
@@ -551,7 +580,9 @@ export const MultitrackPlayer: React.FC<{
                       ))}
                     </span>
                   </Strip>
-                  <WaveCell onPointerDown={(e) => engineRef.current?.seek(timeAt(e))} />
+                  <WaveCell onPointerDown={(e) => engineRef.current?.seek(timeAt(e))}>
+                    <Waveform peaks={busWaves[group.name]} colour={group.colour} dim={group.tracks.every((t) => gains[t.id] === 0)} />
+                  </WaveCell>
                 </Row>
               )}
               {gm.collapsed && !single
@@ -580,7 +611,8 @@ export const MultitrackPlayer: React.FC<{
       </Grid>
     </Player>
   );
-};
+});
+MultitrackPlayer.displayName = "MultitrackPlayer";
 
 /** Positions the playhead over the waveform column only. */
 const PlayheadLane = styled.div`

@@ -117,6 +117,7 @@ export interface Song {
   status: string;
   /** Admins and client owners. */
   canRename: boolean;
+  updatedAt: string;
 }
 
 export interface AudioVersion {
@@ -277,6 +278,7 @@ export interface MultitrackSession {
   /** Studio-saved mixes; the first is what clients hear by default. */
   mixes: SavedMix[];
   createdAt: string;
+  updatedAt: string;
 }
 
 /** `mix` is the player's Mix state (see Components/MultitrackPlayer/mixer.ts). */
@@ -349,6 +351,12 @@ export const sessions = {
   /** Staff only. */
   setNote: async (id: string, note: string) =>
     (await api<{ data: MultitrackSession }>(`/projects/${id}`, { clientNotes: note.trim() || null }, "PATCH")).data,
+  /** Notes on the whole session (edit/delete go through songPage.editComment/deleteComment). */
+  comments: async (id: string) => (await api<{ data: CommentThread[] }>(`/projects/${id}/comments`)).data,
+  addComment: async (id: string, content: string, timestampMs: number) =>
+    (await api<{ data: Comment }>(`/projects/${id}/comments`, { content, timestampMs })).data,
+  reply: async (id: string, parentId: string, content: string) =>
+    (await api<{ data: Comment }>(`/projects/${id}/comments`, { content, parentId })).data,
   /** Staff only. */
   setMixes: async (id: string, mixes: SavedMix[]) =>
     (await api<{ data: MultitrackSession }>(`/projects/${id}`, { mixes }, "PATCH")).data.mixes,

@@ -1,7 +1,7 @@
 import { formatLength, groupByAlbum, totalDurationMs } from "./groupByAlbum";
 
 const song = (id: string, projectId: string, projectTitle: string, trackNumber: number | null) => ({
-  id, projectId, projectTitle, trackNumber, title: id, durationMs: null, status: "mixing", canRename: false,
+  id, projectId, projectTitle, trackNumber, title: id, durationMs: null, status: "mixing", canRename: false, updatedAt: "2026-01-01T00:00:00Z",
 });
 
 it("puts No Album last and orders each album by track number", () => {

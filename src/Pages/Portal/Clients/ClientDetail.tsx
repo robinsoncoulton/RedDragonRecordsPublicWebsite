@@ -159,6 +159,7 @@ const ClientDetail: React.FC = () => {
               <SongsByAlbum
                 songs={songs}
                 empty="No songs for this client yet."
+                collapsible
                 onPlayAlbum={(id, song) => go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`, backState)}
                 onOpen={(item) => go(`/portal/songs/${item.id}`, backState)}
               />
@@ -167,6 +168,7 @@ const ClientDetail: React.FC = () => {
               <SessionsBySong
                 list={sessionList.list}
                 empty="No multitrack sessions for this client yet."
+                collapsible
                 onOpen={(id) => go(`/portal/sessions/${id}`, backState)}
                 onChange={sessionList.update}
               />

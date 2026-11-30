@@ -6,8 +6,22 @@ import { useTheme } from "../../../Utils/Theme";
 import { library, LibrarySong } from "../../../Api/portal";
 import { FormStatus } from "../../Join/styles";
 import { Shell } from "../../Login/styles";
-import { IndexItem, IndexList, Meta, PortalTitle, Sweep, useSweep } from "../IndexList";
-import { NO_ALBUM, formatLength, groupByAlbum, totalDurationMs } from "./groupByAlbum";
+import {
+  Fold,
+  IndexItem,
+  IndexList,
+  Meta,
+  PortalTitle,
+  Sweep,
+  updatedLabel,
+  useSweep,
+} from "../IndexList";
+import {
+  NO_ALBUM,
+  formatLength,
+  groupByAlbum,
+  totalDurationMs,
+} from "./groupByAlbum";
 import { useAlbumDownload } from "../Albums/useAlbumDownload";
 import { formatTime } from "../../../Components/BeforeAfterPlayer/utils";
 
@@ -50,8 +64,12 @@ const songItems = (songs: LibrarySong[]): IndexItem[] =>
   songs.map((song) => ({
     id: song.id,
     title: song.title,
-    marker: song.trackNumber !== null ? String(song.trackNumber).padStart(2, "0") : "",
-    aside: song.durationMs !== null ? formatTime(song.durationMs / 1000) : undefined,
+    marker:
+      song.trackNumber !== null
+        ? String(song.trackNumber).padStart(2, "0")
+        : "",
+    aside:
+      song.durationMs !== null ? formatTime(song.durationMs / 1000) : undefined,
   }));
 
 const AlbumRow: React.FC<{
@@ -60,37 +78,61 @@ const AlbumRow: React.FC<{
   songs: LibrarySong[];
   onOpen: (item: IndexItem) => void;
   onPlayAlbum: (albumId: string, songId?: string) => void;
-}> = ({ id, title, songs, onOpen, onPlayAlbum }) => {
+  collapsible?: boolean;
+}> = ({ id, title, songs, onOpen, onPlayAlbum, collapsible }) => {
   const { theme } = useTheme();
   const download = useAlbumDownload(id);
   const length = totalDurationMs(songs);
+  const updated = songs
+    .map((s) => s.updatedAt)
+    .sort()
+    .pop();
+  // Inside a <summary>, a button click would also toggle the group.
+  const own = (fn: () => void) => (e: React.MouseEvent) => {
+    e.preventDefault();
+    fn();
+  };
   return (
-    <section>
-      <AlbumHeader>
-        <div>
-          <AlbumTitle>{title}</AlbumTitle>
-          <Meta theme={theme}>
-            {songs.length} {songs.length === 1 ? "song" : "songs"}
-            {length ? ` · ${formatLength(length)}` : ""}
-          </Meta>
-        </div>
-        <AlbumActions>
-          <PlayAlbum type="button" onClick={() => onPlayAlbum(id)}>
-            ▶ Play album
-          </PlayAlbum>
-          <PlayAlbum type="button" disabled={download.busy} onClick={download.start}>
-            {download.label}
-          </PlayAlbum>
-        </AlbumActions>
-      </AlbumHeader>
+    <Fold
+      collapsible={collapsible}
+      header={(chevron) => (
+        <AlbumHeader>
+          <div>
+            <AlbumTitle>
+              {chevron}
+              {title}
+            </AlbumTitle>
+            <Meta theme={theme}>
+              {songs.length} {songs.length === 1 ? "song" : "songs"}
+              {length ? ` · ${formatLength(length)}` : ""}
+              {updated ? ` · ${updatedLabel(updated)}` : ""}
+            </Meta>
+          </div>
+          <AlbumActions>
+            <PlayAlbum type="button" onClick={own(() => onPlayAlbum(id))}>
+              ▶ Play album
+            </PlayAlbum>
+            <PlayAlbum
+              type="button"
+              disabled={download.busy}
+              onClick={own(download.start)}
+            >
+              {download.label}
+            </PlayAlbum>
+          </AlbumActions>
+        </AlbumHeader>
+      )}
+    >
       {download.message ? <Meta theme={theme}>{download.message}</Meta> : null}
       <IndexList
         items={songItems(songs)}
         empty=""
         // Album songs open in the album player at that song; loose songs keep their own page.
-        onOpen={title === NO_ALBUM ? onOpen : (item) => onPlayAlbum(id, item.id)}
+        onOpen={
+          title === NO_ALBUM ? onOpen : (item) => onPlayAlbum(id, item.id)
+        }
       />
-    </section>
+    </Fold>
   );
 };
 
@@ -100,13 +142,21 @@ export const SongsByAlbum: React.FC<{
   onOpen: (item: IndexItem) => void;
   /** Without songId: play from the start. With it: open the album at that song. */
   onPlayAlbum: (albumId: string, songId?: string) => void;
-}> = ({ songs, empty, onOpen, onPlayAlbum }) =>
+  /** Albums start closed (the client page). */
+  collapsible?: boolean;
+}> = ({ songs, empty, onOpen, onPlayAlbum, collapsible }) =>
   !songs || songs.length === 0 ? (
     <IndexList items={songs} empty={empty} onOpen={onOpen} />
   ) : (
     <>
       {groupByAlbum(songs).map((album) => (
-        <AlbumRow key={album.id} {...album} onOpen={onOpen} onPlayAlbum={onPlayAlbum} />
+        <AlbumRow
+          key={album.id}
+          {...album}
+          onOpen={onOpen}
+          onPlayAlbum={onPlayAlbum}
+          collapsible={collapsible}
+        />
       ))}
     </>
   );
@@ -134,7 +184,9 @@ const Songs: React.FC = () => {
             <SongsByAlbum
               songs={songs}
               empty="No songs yet."
-              onPlayAlbum={(id, song) => go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`)}
+              onPlayAlbum={(id, song) =>
+                go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`)
+              }
               onOpen={(item) => go(`/portal/songs/${item.id}`)}
             />
           )}

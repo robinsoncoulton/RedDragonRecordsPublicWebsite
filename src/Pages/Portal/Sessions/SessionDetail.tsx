@@ -6,11 +6,15 @@ import Page from "../../../Components/Page";
 import { useTheme } from "../../../Utils/Theme";
 import { getColors } from "../../../Styles/colors";
 import { Theme } from "../../../Utils/Theme/types";
-import { fileStreamUrl, sessions, SavedMix } from "../../../Api/portal";
+import { createPortal } from "react-dom";
+import { CommentThread, fileStreamUrl, sessions, SavedMix } from "../../../Api/portal";
+import { MultitrackPlayerHandle } from "../../../Components/MultitrackPlayer";
+import NoteFeed from "../Songs/NoteFeed";
+import NoteMarkers from "../Songs/NoteMarkers";
 import { isStaff, useSession } from "../../../Api/session";
 import { MultitrackPlayer } from "../../../Components/MultitrackPlayer";
 import { formatTime } from "../../../Components/BeforeAfterPlayer/utils";
-import { FormStatus } from "../../Join/styles";
+import { FormStatus, SubmitButton, SubmitButtonArrow, SubmitButtonFill, SubmitButtonText } from "../../Join/styles";
 import { LinkButton } from "../../Login/styles";
 import { BackState, Meta, PortalTitle, SlideIn } from "../IndexList";
 import { sessionDate } from ".";
@@ -46,6 +50,71 @@ const gb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` :
 
 type Loaded = Awaited<ReturnType<typeof sessions.load>>;
 
+/** Timed notes for the session: the list below the player and avatars in the player's marker lane. */
+const SessionNotes: React.FC<{
+  sessionId: string;
+  durationMs: number;
+  player: React.RefObject<MultitrackPlayerHandle>;
+  lane: HTMLDivElement | null;
+  initialNote: string | null;
+  onError: (message: string) => void;
+}> = ({ sessionId, durationMs, player, lane, initialNote, onError }) => {
+  const { theme } = useTheme();
+  const [threads, setThreads] = React.useState<CommentThread[]>([]);
+  const [currentMs, setCurrentMs] = React.useState(0);
+  const [activeId, setActiveId] = React.useState<string | null>(initialNote);
+
+  const refresh = React.useCallback(async () => setThreads(await sessions.comments(sessionId)), [sessionId]);
+  React.useEffect(() => {
+    refresh().catch((e: Error) => onError(e.message));
+  }, [refresh, onError]);
+
+  // The player has no change events; poll its clock (50 ms steps keep re-renders here cheap).
+  React.useEffect(() => {
+    let frame = 0;
+    const tick = () => {
+      setCurrentMs(Math.round((player.current?.position() ?? 0) * 20) * 50);
+      frame = requestAnimationFrame(tick);
+    };
+    frame = requestAnimationFrame(tick);
+    return () => cancelAnimationFrame(frame);
+  }, [player]);
+
+  const focus = (id: string, ms: number) => {
+    player.current?.seek(ms / 1000);
+    setActiveId(id);
+  };
+  const markers = threads
+    .filter((t) => t.timestampMs !== null && t.content !== null)
+    .map((t) => ({ id: t.id, row: 0, timestampMs: t.timestampMs!, author: t.author?.name ?? "Someone", image: t.author?.image ?? null, content: t.content! }));
+
+  return (
+    <>
+      {lane
+        ? createPortal(
+            <NoteMarkers theme={theme} durationMs={durationMs} currentMs={currentMs} activeRow={0} rowHeight={26} markers={markers} activeId={activeId} onOpen={(m) => focus(m.id, m.timestampMs)} />,
+            lane
+          )
+        : null}
+      <NoteFeed
+        threads={threads}
+        currentMs={currentMs}
+        ready={durationMs > 0}
+        hint="Notes go to everyone on this session. Click a time to jump there."
+        composerLabel={(at) => `Note at ${formatTime(at / 1000)}`}
+        activeId={activeId}
+        onActivate={setActiveId}
+        onFocus={(t) => focus(t.id, t.timestampMs!)}
+        onStartNote={() => player.current?.pause()}
+        add={(content, ms) => sessions.addComment(sessionId, content, ms)}
+        reply={(parentId, content) => sessions.reply(sessionId, parentId, content)}
+        refresh={refresh}
+        onError={onError}
+      />
+    </>
+  );
+};
+
 const SessionDetail: React.FC = () => {
   const { theme } = useTheme();
   const { sessionId = "" } = useParams();
@@ -55,6 +124,9 @@ const SessionDetail: React.FC = () => {
   const [error, setError] = React.useState<string | null>(null);
   const [downloading, setDownloading] = React.useState(false);
   const { user } = useSession();
+  const playerRef = React.useRef<MultitrackPlayerHandle>(null);
+  const [lane, setLane] = React.useState<HTMLDivElement | null>(null);
+  const initialNote = new URLSearchParams(useLocation().search).get("comment");
   const saveMixes = async (mixes: SavedMix[]) => {
     try {
       const saved = await sessions.setMixes(sessionId, mixes);
@@ -108,18 +180,31 @@ const SessionDetail: React.FC = () => {
                 </div>
                 <div style={{ textAlign: "right" }}>
                   {data.archive?.download.allowed ? (
-                    <LinkButton theme={theme} type="button" disabled={downloading} onClick={download}>
-                      {downloading ? "Preparing…" : `Download all WAVs (${gb(m.archive.sizeBytes)})`}
-                    </LinkButton>
+                    <SubmitButton theme={theme} type="button" disabled={downloading} onClick={download} style={{ marginTop: 0 }}>
+                      <SubmitButtonText>{downloading ? "Preparing…" : `Download WAVs · ${gb(m.archive.sizeBytes)}`}</SubmitButtonText>
+                      <SubmitButtonFill theme={theme} />
+                      <SubmitButtonArrow theme={theme}>↓</SubmitButtonArrow>
+                    </SubmitButton>
                   ) : (
                     <Meta theme={theme}>{REASONS[data.archive?.download.reason ?? ""] ?? "Download not available."}</Meta>
                   )}
                   <Meta theme={theme}>Preview is compressed; the download is the original files.</Meta>
                 </div>
               </Header>
-              <MultitrackPlayer manifest={m} trackUrl={fileStreamUrl} storageKey={`rdr-mix:${sessionId}`}
+              <MultitrackPlayer
+                ref={playerRef}
+                laneRef={setLane}
+                manifest={m} trackUrl={fileStreamUrl} storageKey={`rdr-mix:${sessionId}`}
                 mixes={data.session.mixes ?? []}
                 onSaveMixes={isStaff(user) ? saveMixes : undefined}
+              />
+              <SessionNotes
+                sessionId={sessionId}
+                durationMs={Math.round((m.proxy.frames / m.proxy.sampleRate) * 1000)}
+                player={playerRef}
+                lane={lane}
+                initialNote={initialNote}
+                onError={setError}
               />
             </>
           )}

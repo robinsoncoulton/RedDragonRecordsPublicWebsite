@@ -67,3 +67,16 @@ export function trackGains(tracks: MixTrack[], mix: Mix): Record<string, number>
   }
   return out;
 }
+
+/** A bus's waveform: per bin, the loudest of its tracks at their current gain (mute, solo, A/B, faders). */
+export const busPeaks = (tracks: { id: string }[], peaks: Record<string, Uint8Array>, gains: Record<string, number>) => {
+  const out = new Uint8Array(peaks[tracks[0].id].length);
+  const live = tracks.filter((t) => gains[t.id] !== 0);
+  // All muted: show the unscaled outline, dimmed by the caller.
+  for (const t of live.length ? live : tracks) {
+    const g = live.length ? Math.abs(gains[t.id]) : 1;
+    const p = peaks[t.id];
+    for (let i = 0; i < out.length; i++) out[i] = Math.max(out[i], Math.min(255, p[i] * g));
+  }
+  return out;
+};
