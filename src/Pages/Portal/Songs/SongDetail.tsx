@@ -9,6 +9,7 @@ import BeforeAfterPlayer, {
 import { formatTime } from "../../../Components/BeforeAfterPlayer/utils";
 import { WAVEFORM_ROW_HEIGHT } from "../../../Components/BeforeAfterPlayer/waveform";
 import { designTokens } from "../../../DesignSystem";
+import { ActionButton } from "../IndexList";
 import { getColors } from "../../../Styles/colors";
 import { Theme } from "../../../Utils/Theme/types";
 import { useTheme } from "../../../Utils/Theme";
@@ -37,7 +38,7 @@ const TitleBlock = styled.div<{ theme: Theme }>`
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
-  gap: ${designTokens.spacing.xs} ${designTokens.spacing.lg};
+  gap: ${designTokens.spacing.xs} ${designTokens.spacing.sm};
   min-width: 0;
   padding-left: ${designTokens.spacing.lg};
   border-left: ${designTokens.borderWidth.strong} solid ${({ theme }) => getColors(theme).primary};
@@ -45,6 +46,10 @@ const TitleBlock = styled.div<{ theme: Theme }>`
   > :not(button) {
     flex-basis: 100%;
   }
+  > button {
+    margin-top: ${designTokens.spacing.sm};
+  }
+  margin-bottom: ${designTokens.spacing.md};
 
   h1 {
     margin: 0;
@@ -263,21 +268,21 @@ export const SongReview: React.FC<SongReviewProps> = ({
               .join(" · ")}
           </Muted>
           {song.canRename ? (
-            <LinkButton theme={theme} type="button" onClick={rename}>
+            <ActionButton theme={theme} type="button" onClick={rename}>
               Rename song
-            </LinkButton>
+            </ActionButton>
           ) : null}
           {me?.role === "admin" && versions?.length ? (
-            <LinkButton theme={theme} type="button" onClick={toggleDownloads}>
+            <ActionButton theme={theme} type="button" onClick={toggleDownloads}>
               {downloadsOn ? "Downloads on · Turn off" : "Stream only · Allow downloads"}
-            </LinkButton>
+            </ActionButton>
           ) : null}
           {staff && version ? (
-            <LinkButton theme={theme} type="button" onClick={toggleHidden}>
+            <ActionButton theme={theme} type="button" onClick={toggleHidden}>
               {version.visibility === "internal"
                 ? "Hidden from client · Show"
                 : "Hide from client"}
-            </LinkButton>
+            </ActionButton>
           ) : null}
         </TitleBlock>
       ) : null}

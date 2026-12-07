@@ -2,7 +2,7 @@ import React from "react";
 import { useLocation, useNavigate, useParams } from "react-router-dom";
 import styled, { keyframes } from "styled-components";
 import Page from "../../../Components/Page";
-import { ControlButton } from "../../../Components/BeforeAfterPlayer/styles";
+import { Divider } from "../../../Components/BeforeAfterPlayer/styles";
 import { designTokens } from "../../../DesignSystem";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
@@ -11,13 +11,13 @@ import { BeforeAfterPlayerHandle } from "../../../Components/BeforeAfterPlayer";
 import { Album as AlbumInfo, library, songPage } from "../../../Api/portal";
 import { FormStatus } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
-import { Meta, PortalTitle } from "../IndexList";
+import { ActionButton, Meta, PageHeading, accentFor } from "../IndexList";
 import { SongReview } from "../Songs/SongDetail";
 import { handoverTime } from "./handover";
 import { cardWidthFor, deckLayout } from "./deckLayout";
 import { useAlbumDownload } from "./useAlbumDownload";
 import { useAudioEngine } from "../useAudioEngine";
-import { formatLength } from "../Songs/groupByAlbum";
+import { formatLength, totalDurationMs } from "../Songs/groupByAlbum";
 import { rememberedThenFresh } from "../../../Api/remembered";
 
 const EASE = "420ms cubic-bezier(0.22, 1, 0.36, 1)"; // close to the Artists deck slide
@@ -31,7 +31,7 @@ const Stage = styled.div`
 `;
 
 // Horizontal take on the Artists deck; position, size and stacking come from deckLayout.
-const TrackCard = styled.article<ThemedElementProps>`
+const TrackCard = styled.article<ThemedElementProps & { $colour: string; $current: boolean }>`
   position: absolute;
   top: 0;
   bottom: 0;
@@ -42,11 +42,15 @@ const TrackCard = styled.article<ThemedElementProps>`
   overflow: hidden;
   padding: ${designTokens.spacing.lg};
   border: ${designTokens.borderWidth.thin} solid
-    ${({ theme }) => getColors(theme).border};
-  border-radius: ${designTokens.spacing.lg};
-  background: ${({ theme }) => getColors(theme).surface};
+    ${({ theme, $current }) => ($current ? `color-mix(in srgb, ${getColors(theme).primary} 70%, transparent)` : getColors(theme).border)};
+  border-top: ${designTokens.borderWidth.heavy} solid ${({ $colour }) => $colour};
+  border-radius: ${designTokens.radius.lg};
+  /* Tinted with the album's colour, as its card is on the Songs page. */
+  background: linear-gradient(160deg, color-mix(in srgb, ${({ $colour }) => $colour} 22%, transparent), transparent 60%),
+    ${({ theme }) => getColors(theme).surface};
   color: ${({ theme }) => getColors(theme).text};
-  box-shadow: 0 1.5rem 3rem rgba(0, 0, 0, 0.35);
+  box-shadow: 0 1.5rem 3rem rgba(0, 0, 0, 0.35)
+    ${({ theme, $current }) => ($current ? `, 0 0 1.5rem color-mix(in srgb, ${getColors(theme).primary} 30%, transparent)` : "")};
   transition:
     transform ${EASE},
     opacity ${EASE},
@@ -92,6 +96,19 @@ const Review = styled.div`
   }
 `;
 
+const NowPlaying = styled.span<ThemedElementProps>`
+  position: absolute;
+  top: ${designTokens.spacing.lg};
+  right: ${designTokens.spacing.lg};
+  padding: 2px ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.sm};
+  background: ${({ theme }) => getColors(theme).primary};
+  color: ${({ theme }) => getColors(theme).white};
+  font-size: ${designTokens.fontSize.xs};
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+`;
+
 const TrackNumber = styled.span`
   font-size: clamp(2rem, 5vw, 4rem);
   line-height: 1;
@@ -122,12 +139,25 @@ const TrackTitle = styled.span`
   white-space: nowrap;
 `;
 
-const Controls = styled.div`
+/** Album transport: a card bar like the mixer's, under the deck. */
+const Controls = styled.div<ThemedElementProps>`
   display: flex;
   flex-wrap: wrap;
-  justify-content: center;
-  gap: ${designTokens.spacing.sm};
+  align-items: center;
+  gap: ${designTokens.spacing.sm} ${designTokens.spacing.md};
   margin-bottom: ${designTokens.spacing.xl};
+  padding: ${designTokens.spacing.md} ${designTokens.spacing.lg};
+  border-radius: ${designTokens.radius.lg};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  background: ${({ theme }) => getColors(theme).surface};
+  box-shadow: ${designTokens.shadow.md};
+`;
+
+const Position = styled.span<ThemedElementProps>`
+  margin-left: auto;
+  color: ${({ theme }) => getColors(theme).textMuted};
+  font-size: ${designTokens.fontSize.sm};
+  font-variant-numeric: tabular-nums;
 `;
 
 const pad = (n: number) => String(n).padStart(2, "0");
@@ -202,17 +232,25 @@ const AlbumPlayer: React.FC = () => {
         <LinkButton
           theme={theme}
           type="button"
-          style={{ alignSelf: "flex-start" }}
+          style={{ alignSelf: "flex-start", marginBottom: designTokens.spacing.lg }}
           onClick={() => navigate(-1)}
         >
           ← Back
         </LinkButton>
-        <PortalTitle>{album?.title ?? "\u00a0"}</PortalTitle>
+        <PageHeading
+          title={album?.title ?? "\u00a0"}
+          summary={
+            tracks?.length
+              ? `${tracks.length} ${tracks.length === 1 ? "track" : "tracks"}${
+                  totalDurationMs(tracks) ? ` · ${formatLength(totalDurationMs(tracks))}` : ""
+                }`
+              : undefined
+          }
+        >
         {album?.canRename ? (
-          <LinkButton
+          <ActionButton
             theme={theme}
             type="button"
-            style={{ alignSelf: "flex-start" }}
             onClick={() => {
               const title = window
                 .prompt("New album name (its files are renamed too)", album.title)
@@ -222,8 +260,9 @@ const AlbumPlayer: React.FC = () => {
             }}
           >
             Rename album
-          </LinkButton>
+          </ActionButton>
         ) : null}
+        </PageHeading>
         {error ? (
           <FormStatus theme={theme} $tone="error">
             {error}
@@ -422,38 +461,38 @@ const Album: React.FC<{
   }, []);
 
   const controls = (
-    <Controls>
-      <ControlButton theme={theme} type="button" onClick={previous}>
-        ⏮ Previous
-      </ControlButton>
-      <ControlButton
+    <Controls theme={theme}>
+      <ActionButton theme={theme} type="button" icon="⏮" onClick={previous}>
+        Previous
+      </ActionButton>
+      <ActionButton
         theme={theme}
         type="button"
+        icon="⏭"
         disabled={index >= tracks.length - 1}
         onClick={() => goTo(index + 1)}
       >
-        Next ⏭
-      </ControlButton>
-      <ControlButton
+        Next
+      </ActionButton>
+      <Divider theme={theme} />
+      <ActionButton
         theme={theme}
         type="button"
-        $active={autoNext}
+        $solid={autoNext}
         aria-pressed={autoNext}
         onClick={() => {
           if (autoNext) cancelHandover();
           setAutoNext(!autoNext);
         }}
       >
-        Auto play
-      </ControlButton>
-      <ControlButton
-        theme={theme}
-        type="button"
-        disabled={download.busy}
-        onClick={download.start}
-      >
+        Auto play {autoNext ? "on" : "off"}
+      </ActionButton>
+      <Position theme={theme}>
+        Track {index + 1} of {tracks.length}
+      </Position>
+      <ActionButton theme={theme} type="button" icon="↓" disabled={download.busy} onClick={download.start}>
         {download.label}
-      </ControlButton>
+      </ActionButton>
     </Controls>
   );
 
@@ -468,6 +507,8 @@ const Album: React.FC<{
               <TrackCard
                 key={t.songId}
                 theme={theme}
+                $colour={accentFor(albumId)}
+                $current={pose.depth === 0}
                 aria-label={
                   pose.depth === 0 ? `Now playing: ${t.title}` : undefined
                 }
@@ -484,6 +525,7 @@ const Album: React.FC<{
                 }}
               >
                 <TrackNumber>{pad(t.trackNumber ?? i + 1)}</TrackNumber>
+                {pose.depth === 0 ? <NowPlaying theme={theme}>Now playing</NowPlaying> : null}
                 <TrackFooter
                   style={{
                     flexDirection: pose.depth > 0 ? "row-reverse" : "row",
