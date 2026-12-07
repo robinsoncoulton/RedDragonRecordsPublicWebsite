@@ -9,6 +9,7 @@ import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { Comment, CommentThread, songPage } from "../../../Api/portal";
 import { isStaff, useSession } from "../../../Api/session";
 import { TextArea } from "../../Join/styles";
+import { ActionButton } from "../IndexList";
 
 export const Muted = styled.p<ThemedElementProps>`
   margin: 0;
@@ -40,38 +41,6 @@ const ComposerActions = styled.div`
   display: flex;
   gap: ${designTokens.spacing.sm};
   justify-content: flex-end;
-`;
-
-/** Outlined action in the brand red; $solid for the confirming action. */
-const PrimaryButton = styled.button<ThemedElementProps & { $solid?: boolean }>`
-  display: inline-flex;
-  align-items: center;
-  gap: ${designTokens.spacing.xs};
-  height: ${designTokens.size.controlSm};
-  padding: 0 ${designTokens.spacing.md};
-  border-radius: ${designTokens.radius.sm};
-  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).primary};
-  background: ${({ theme, $solid }) => ($solid ? getColors(theme).primary : "transparent")};
-  color: ${({ theme, $solid }) => ($solid ? getColors(theme).white : getColors(theme).primary)};
-  font: inherit;
-  font-size: ${designTokens.fontSize.sm};
-  white-space: nowrap;
-  cursor: pointer;
-  transition: background ${designTokens.duration.fast} ${designTokens.easing.standard},
-    color ${designTokens.duration.fast} ${designTokens.easing.standard};
-
-  &:hover:not(:disabled) {
-    background: ${({ theme }) => getColors(theme).primary};
-    color: ${({ theme }) => getColors(theme).white};
-  }
-  &:disabled {
-    opacity: 0.5;
-    cursor: default;
-  }
-  &:focus-visible {
-    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
-    outline-offset: 2px;
-  }
 `;
 
 /** Quiet text action (Edit, Delete, Reply, Cancel). */
@@ -296,9 +265,9 @@ const NoteFeed: React.FC<{
         <GhostButton theme={theme} type="button" onClick={onCancel}>
           Cancel
         </GhostButton>
-        <PrimaryButton theme={theme} $solid type="submit" disabled={posting || !value.trim()}>
+        <ActionButton theme={theme} $solid type="submit" disabled={posting || !value.trim()}>
           {posting ? "Saving…" : label}
-        </PrimaryButton>
+        </ActionButton>
       </ComposerActions>
     </Composer>
   );
@@ -347,9 +316,9 @@ const NoteFeed: React.FC<{
         noteAt === null ? (
           <NoteBar>
             {hint ? <Muted theme={theme}>{hint}</Muted> : <span />}
-            <PrimaryButton theme={theme} type="button" onClick={startNote}>
-              + Note at {formatTime(currentMs / 1000)}
-            </PrimaryButton>
+            <ActionButton theme={theme} type="button" icon="+" onClick={startNote}>
+              Note at {formatTime(currentMs / 1000)}
+            </ActionButton>
           </NoteBar>
         ) : (
           <Composer onSubmit={postNote}>
@@ -371,9 +340,9 @@ const NoteFeed: React.FC<{
               <GhostButton theme={theme} type="button" onClick={() => setNoteAt(null)}>
                 Cancel
               </GhostButton>
-              <PrimaryButton theme={theme} $solid type="submit" disabled={posting || !draft.trim()}>
+              <ActionButton theme={theme} $solid type="submit" disabled={posting || !draft.trim()}>
                 {posting ? "Posting…" : "Post note"}
-              </PrimaryButton>
+              </ActionButton>
             </ComposerActions>
           </Composer>
         )

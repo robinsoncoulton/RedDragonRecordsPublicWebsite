@@ -6,12 +6,10 @@ import { useTheme } from "../../Utils/Theme";
 import { Theme } from "../../Utils/Theme/types";
 import { MultitrackManifest, MultitrackTrack, SavedMix } from "../../Api/portal";
 import { formatTime } from "../BeforeAfterPlayer/utils";
-import { Divider, RoundPlay, rangeStyles } from "../BeforeAfterPlayer/styles";
+import { ACCENT_COLOURS as GROUP_COLOURS, Divider, RoundPlay, rangeStyles } from "../BeforeAfterPlayer/styles";
 import { EngineState, LoopRange, MultitrackEngine } from "./engine";
 import { GroupMix, Mix, TrackMix, busPeaks, defaultMix, dbToGain, mergeMix, trackGains } from "./mixer";
 
-// Muted, distinguishable group colours that sit on the dark studio background.
-const GROUP_COLOURS = ["#c8463c", "#d9893b", "#c9b458", "#6f9b5a", "#3f8f8b", "#4f78a8", "#7d62a8", "#a85a86"];
 const STRIP = "17.5rem";
 // Waveforms stop short of the card's right edge (its border + the cell margin); the ruler, note lane and playhead match.
 const WAVE_INSET = `calc(${designTokens.spacing.md} + 1px)`;

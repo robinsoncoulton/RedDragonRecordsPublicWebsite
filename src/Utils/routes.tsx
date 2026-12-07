@@ -1,5 +1,5 @@
 import React from "react";
-import { Navigate } from "react-router-dom";
+import { Navigate, useParams } from "react-router-dom";
 import Home from "../Pages/Home";
 import { PortalHome, RequireSession } from "../Api/session";
 
@@ -19,6 +19,12 @@ const ClientDetail = React.lazy(() => import("../Pages/Portal/Clients/ClientDeta
 const Sessions = React.lazy(() => import("../Pages/Portal/Sessions"));
 const SessionDetail = React.lazy(() => import("../Pages/Portal/Sessions/SessionDetail"));
 const Invitation = React.lazy(() => import("../Pages/Invitation"));
+
+/** /portal/sessions/:id (with any ?comment=) → /portal/multitracks/:id. */
+function OldSessionLink() {
+  const { sessionId } = useParams();
+  return <Navigate to={`/portal/multitracks/${sessionId}${window.location.search}`} replace />;
+}
 
 export type MainNavItem = {
   label: string;
@@ -65,9 +71,9 @@ export const portalNavItems: MainNavItem[] = [
     matches: (pathname) => pathname.startsWith("/portal/songs"),
   },
   {
-    label: "Sessions",
-    path: "/portal/sessions",
-    matches: (pathname) => pathname.startsWith("/portal/sessions"),
+    label: "Multitracks",
+    path: "/portal/multitracks",
+    matches: (pathname) => pathname.startsWith("/portal/multitracks"),
   },
   {
     label: "Stems",
@@ -98,8 +104,11 @@ export const appRoutes: { path: string; element: React.ReactNode }[] = [
   { path: "/portal/clients/:clientId", element: <RequireSession staff><ClientDetail /></RequireSession> },
   { path: "/portal/songs", element: <RequireSession><Songs /></RequireSession> },
   { path: "/portal/songs/:songId", element: <RequireSession><SongDetail /></RequireSession> },
-  { path: "/portal/sessions", element: <RequireSession><Sessions /></RequireSession> },
-  { path: "/portal/sessions/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
+  { path: "/portal/multitracks", element: <RequireSession><Sessions /></RequireSession> },
+  { path: "/portal/multitracks/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
+  // Old addresses, still in sent note emails.
+  { path: "/portal/sessions", element: <Navigate to="/portal/multitracks" replace /> },
+  { path: "/portal/sessions/:sessionId", element: <OldSessionLink /> },
   { path: "/portal/stems", element: <RequireSession><Sessions stems /></RequireSession> },
   { path: "/portal/stems/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
   { path: "/portal/albums/:albumId", element: <RequireSession><AlbumPlayer /></RequireSession> },

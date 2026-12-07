@@ -217,6 +217,7 @@ export interface Client {
   displayName: string;
   contactEmail: string | null;
   createdAt: string;
+  updatedAt: string;
 }
 
 export interface ClientMember {
@@ -323,6 +324,15 @@ interface PortalFile {
 
 export type SessionType = "recording_session" | "stems";
 
+/** Why a session download isn't allowed, in words (keys are the API's reasons). */
+export const DOWNLOAD_REASONS: Record<string, string> = {
+  not_released: "Download not available yet.",
+  administrative_hold: "Downloads are on hold.",
+  invoice_outstanding: "Download available once the invoice is paid.",
+  permission_denied: "Your access is listen-only.",
+  project_archived: "This recording is archived.",
+};
+
 export const fileStreamUrl = (fileId: string) => `${API_URL}/files/${fileId}/stream`;
 
 
@@ -342,9 +352,9 @@ export const sessions = {
       api<{ data: PortalFile[] }>(`/projects/${id}/files`).then((r) => r.data),
     ]);
     const manifestFile = files.find((f) => f.category === "document" && f.filename === "manifest.json");
-    if (!manifestFile) throw new ApiError(404, "NOT_FOUND", "This session is still being uploaded.");
+    if (!manifestFile) throw new ApiError(404, "NOT_FOUND", "This recording is still being uploaded.");
     const res = await fetch(fileStreamUrl(manifestFile.id), { credentials: "include" });
-    if (!res.ok) throw new ApiError(res.status, "UNKNOWN", "Couldn't load the session.");
+    if (!res.ok) throw new ApiError(res.status, "UNKNOWN", "Couldn't load the recording.");
     const manifest = (await res.json()) as MultitrackManifest;
     const archive = files.find((f) => f.id === manifest.archive.assetId) ?? null;
     return { session, manifest, archive };
@@ -364,4 +374,13 @@ export const sessions = {
   /** A signed link valid for 5 minutes. */
   downloadUrl: async (fileId: string) =>
     (await api<{ data: { url: string } }>(`/files/${fileId}/download`, {})).data.url,
+  /** A signed link to a session's ZIP of original WAVs, or an error saying why it can't be downloaded. */
+  archiveUrl: async (id: string) => {
+    const files = (await api<{ data: PortalFile[] }>(`/projects/${id}/files`)).data;
+    const archive = files.find((f) => f.category === "archive");
+    if (!archive) throw new ApiError(404, "NOT_FOUND", "No download for this recording yet.");
+    if (!archive.download.allowed)
+      throw new ApiError(403, "FORBIDDEN", DOWNLOAD_REASONS[archive.download.reason ?? ""] ?? "Download not available.");
+    return (await api<{ data: { url: string } }>(`/files/${archive.id}/download`, {})).data.url;
+  },
 };

@@ -7,17 +7,21 @@ import { library, LibrarySong } from "../../../Api/portal";
 import { FormStatus } from "../../Join/styles";
 import { Shell } from "../../Login/styles";
 import {
+  ActionButton,
   Fold,
   IndexItem,
   IndexList,
   Meta,
-  PortalTitle,
+  PageHeading,
   Sweep,
+  accentFor,
   updatedLabel,
+  useListTools,
   useSweep,
 } from "../IndexList";
 import {
   NO_ALBUM,
+  SongSort,
   formatLength,
   groupByAlbum,
   totalDurationMs,
@@ -25,39 +29,16 @@ import {
 import { useAlbumDownload } from "../Albums/useAlbumDownload";
 import { formatTime } from "../../../Components/BeforeAfterPlayer/utils";
 
-const AlbumTitle = styled.h3`
-  margin: ${designTokens.spacing.xl} 0 ${designTokens.spacing.sm};
-  font-size: ${designTokens.fontSize.lg};
-`;
-
-const AlbumHeader = styled.div`
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: ${designTokens.spacing.md};
-`;
+export const SONG_SORTS: { key: SongSort; label: string }[] = [
+  { key: "track", label: "Album A–Z, track order" },
+  { key: "title", label: "Title A–Z" },
+  { key: "updated", label: "Recently updated" },
+];
 
 const AlbumActions = styled.div`
   display: flex;
   flex-wrap: wrap;
-  gap: ${designTokens.spacing.md};
-`;
-
-const PlayAlbum = styled.button`
-  appearance: none;
-  border: none;
-  background: none;
-  padding: 0;
-  color: inherit;
-  font: inherit;
-  font-size: ${designTokens.fontSize.sm};
-  text-decoration: underline;
-  cursor: pointer;
-
-  &:disabled {
-    cursor: progress;
-    opacity: 0.6;
-  }
+  gap: ${designTokens.spacing.sm};
 `;
 
 const songItems = (songs: LibrarySong[]): IndexItem[] =>
@@ -79,7 +60,8 @@ const AlbumRow: React.FC<{
   onOpen: (item: IndexItem) => void;
   onPlayAlbum: (albumId: string, songId?: string) => void;
   collapsible?: boolean;
-}> = ({ id, title, songs, onOpen, onPlayAlbum, collapsible }) => {
+  index: number;
+}> = ({ id, title, songs, onOpen, onPlayAlbum, collapsible, index }) => {
   const { theme } = useTheme();
   const download = useAlbumDownload(id);
   const length = totalDurationMs(songs);
@@ -95,13 +77,15 @@ const AlbumRow: React.FC<{
   return (
     <Fold
       collapsible={collapsible}
+      colour={accentFor(id)}
+      index={index}
       header={(chevron) => (
-        <AlbumHeader>
+        <>
           <div>
-            <AlbumTitle>
+            <h3>
               {chevron}
               {title}
-            </AlbumTitle>
+            </h3>
             <Meta theme={theme}>
               {songs.length} {songs.length === 1 ? "song" : "songs"}
               {length ? ` · ${formatLength(length)}` : ""}
@@ -109,21 +93,27 @@ const AlbumRow: React.FC<{
             </Meta>
           </div>
           <AlbumActions>
-            <PlayAlbum type="button" onClick={own(() => onPlayAlbum(id))}>
-              ▶ Play album
-            </PlayAlbum>
-            <PlayAlbum
+            <ActionButton theme={theme} type="button" icon="▶" onClick={own(() => onPlayAlbum(id))}>
+              Play album
+            </ActionButton>
+            <ActionButton
+              theme={theme}
               type="button"
               disabled={download.busy}
+              icon="↓"
               onClick={own(download.start)}
             >
               {download.label}
-            </PlayAlbum>
+            </ActionButton>
           </AlbumActions>
-        </AlbumHeader>
+        </>
       )}
     >
-      {download.message ? <Meta theme={theme}>{download.message}</Meta> : null}
+      {download.message ? (
+        <Meta theme={theme} style={{ padding: `0 ${designTokens.spacing.lg} ${designTokens.spacing.sm}` }}>
+          {download.message}
+        </Meta>
+      ) : null}
       <IndexList
         items={songItems(songs)}
         empty=""
@@ -144,14 +134,20 @@ export const SongsByAlbum: React.FC<{
   onPlayAlbum: (albumId: string, songId?: string) => void;
   /** Albums start closed (the client page). */
   collapsible?: boolean;
-}> = ({ songs, empty, onOpen, onPlayAlbum, collapsible }) =>
-  !songs || songs.length === 0 ? (
-    <IndexList items={songs} empty={empty} onOpen={onOpen} />
+  sort?: SongSort;
+  /** Search: keeps songs whose title or album contains it (case-insensitive). */
+  query?: string;
+}> = ({ songs, empty, onOpen, onPlayAlbum, collapsible, sort = "track", query = "" }) => {
+  const q = query.toLowerCase();
+  const shown = songs && (q ? songs.filter((s) => s.title.toLowerCase().includes(q) || s.projectTitle.toLowerCase().includes(q)) : songs);
+  return !shown || shown.length === 0 ? (
+    <IndexList items={shown} empty={q && songs?.length ? `No songs match “${query}”.` : empty} onOpen={onOpen} />
   ) : (
     <>
-      {groupByAlbum(songs).map((album) => (
+      {groupByAlbum(shown, sort).map((album, i) => (
         <AlbumRow
           key={album.id}
+          index={i}
           {...album}
           onOpen={onOpen}
           onPlayAlbum={onPlayAlbum}
@@ -160,12 +156,14 @@ export const SongsByAlbum: React.FC<{
       ))}
     </>
   );
+};
 
 const Songs: React.FC = () => {
   const { theme } = useTheme();
   const { go, sweepProps } = useSweep();
   const [songs, setSongs] = React.useState<LibrarySong[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
+  const { query, sort, tools } = useListTools<SongSort>("rdr-sort:songs", SONG_SORTS, "Search songs or albums");
 
   React.useEffect(() => {
     library.songs().then(setSongs, (e: Error) => setError(e.message));
@@ -173,22 +171,34 @@ const Songs: React.FC = () => {
 
   return (
     <Page>
-      <Shell theme={theme} $wide style={{ overflowX: "clip" }}>
+      <Shell theme={theme} $wide style={{ overflowX: "clip", maxWidth: "960px" }}>
         <Sweep {...sweepProps}>
-          <PortalTitle>Songs</PortalTitle>
+          <PageHeading
+            title="Songs"
+            summary={
+              songs?.length
+                ? `${songs.length} ${songs.length === 1 ? "song" : "songs"} · ${groupByAlbum(songs).length} ${groupByAlbum(songs).length === 1 ? "album" : "albums"}`
+                : undefined
+            }
+          />
           {error ? (
             <FormStatus theme={theme} $tone="error">
               {error}
             </FormStatus>
           ) : (
+            <>
+            {songs?.length ? tools : null}
             <SongsByAlbum
               songs={songs}
+              sort={sort}
+              query={query}
               empty="No songs yet."
               onPlayAlbum={(id, song) =>
                 go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`)
               }
               onOpen={(item) => go(`/portal/songs/${item.id}`)}
             />
+            </>
           )}
         </Sweep>
       </Shell>

@@ -5,14 +5,28 @@ import { designTokens } from "../../../DesignSystem";
 import { useTheme } from "../../../Utils/Theme";
 import { Client, clients } from "../../../Api/portal";
 import { FormStatus, TextInput } from "../../Join/styles";
-import { LinkButton, Shell } from "../../Login/styles";
-import { IndexList, PortalTitle, Sweep, useSweep } from "../IndexList";
+import { Shell } from "../../Login/styles";
+import { ActionButton, IndexList, PageHeading, Sweep, byName, newestFirst, useListTools, useSweep } from "../IndexList";
+
+type ClientSort = "az" | "za" | "updated" | "newest";
+const SORTS: { key: ClientSort; label: string }[] = [
+  { key: "az", label: "Name A–Z" },
+  { key: "za", label: "Name Z–A" },
+  { key: "updated", label: "Recently updated" },
+  { key: "newest", label: "Newest first" },
+];
+const COMPARE: Record<ClientSort, (a: Client, b: Client) => number> = {
+  az: (a, b) => byName(a.displayName, b.displayName),
+  za: (a, b) => byName(b.displayName, a.displayName),
+  updated: (a, b) => newestFirst(a.updatedAt, b.updatedAt),
+  newest: (a, b) => newestFirst(a.createdAt, b.createdAt),
+};
 
 const NewClient = styled.form`
   display: flex;
-  gap: ${designTokens.spacing.lg};
+  gap: ${designTokens.spacing.sm};
   align-items: center;
-  margin-bottom: ${designTokens.spacing.xl};
+  flex: 0 1 26rem;
 
   input {
     flex: 1;
@@ -27,6 +41,7 @@ const Clients: React.FC = () => {
   const [name, setName] = React.useState("");
   const [busy, setBusy] = React.useState(false);
   const [error, setError] = React.useState<string | null>(null);
+  const { query, sort, matches, tools } = useListTools<ClientSort>("rdr-sort:clients", SORTS, "Search clients by name or email");
 
   React.useEffect(() => {
     clients.list().then(setList, (e: Error) => setError(e.message));
@@ -47,40 +62,44 @@ const Clients: React.FC = () => {
 
   return (
     <Page>
-      <Shell theme={theme} $wide style={{ overflowX: "clip" }}>
+      <Shell theme={theme} $wide style={{ overflowX: "clip", maxWidth: "960px" }}>
         <Sweep {...sweepProps}>
-          <PortalTitle>Clients</PortalTitle>
+          <PageHeading title="Clients" summary={list?.length ? `${list.length} ${list.length === 1 ? "client" : "clients"}` : undefined}>
           <NewClient onSubmit={create}>
             <TextInput
               theme={theme}
               value={name}
               onChange={(e) => setName(e.target.value)}
-              placeholder="New client name (artist, band or company)"
+              placeholder="New client (artist, band or company)"
               aria-label="New client name"
               required
             />
-            <LinkButton theme={theme} type="submit" disabled={busy || !name.trim()}>
+            <ActionButton theme={theme} $solid type="submit" disabled={busy || !name.trim()}>
               Add client
-            </LinkButton>
+            </ActionButton>
           </NewClient>
+          </PageHeading>
           {error ? (
             <FormStatus theme={theme} $tone="error">
               {error}
             </FormStatus>
           ) : null}
+          {list?.length ? tools : null}
           <IndexList
             items={
               list &&
-              [...list]
-                .sort((a, b) => a.displayName.localeCompare(b.displayName, undefined, { sensitivity: "base" }))
+              list
+                .filter((c) => matches(c.displayName, c.name, c.contactEmail))
+                .sort(COMPARE[sort])
                 .map((c) => ({
                   id: c.id,
                   title: c.displayName,
                   meta: c.contactEmail ?? undefined,
-                  aside: `since ${new Date(c.createdAt).toLocaleDateString()}`,
+                  aside: `Since ${new Date(c.createdAt).toLocaleDateString(undefined, { month: "short", year: "numeric" })}`,
                 }))
             }
-            empty="No clients yet. Add one above."
+            tiles
+            empty={query ? `No clients match “${query}”.` : "No clients yet. Add one above."}
             onOpen={(item) => go(`/portal/clients/${item.id}`)}
           />
         </Sweep>

@@ -38,7 +38,17 @@ export const Row = styled.div`
   flex-wrap: wrap;
 `;
 
-/* Shared with MultitrackPlayer so both players read as one system. */
+/* Shared with MultitrackPlayer and the portal lists so they read as one system. */
+
+/** Muted, distinguishable colours that sit on the dark studio background (buses, albums, clients). */
+export const ACCENT_COLOURS = ["#c8463c", "#d9893b", "#c9b458", "#6f9b5a", "#3f8f8b", "#4f78a8", "#7d62a8", "#a85a86"];
+
+/** A stable colour per name, so an album or client keeps its colour as lists change. */
+export const accentFor = (key: string) => {
+  let h = 0;
+  for (let i = 0; i < key.length; i++) h = (h * 31 + key.charCodeAt(i)) | 0;
+  return ACCENT_COLOURS[Math.abs(h) % ACCENT_COLOURS.length];
+};
 
 /** Round transport button with the brand-red ring. */
 export const RoundPlay = styled.button<ThemedElementProps>`

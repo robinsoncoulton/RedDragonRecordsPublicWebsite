@@ -1,7 +1,23 @@
 import { formatLength, groupByAlbum, totalDurationMs } from "./groupByAlbum";
 
-const song = (id: string, projectId: string, projectTitle: string, trackNumber: number | null) => ({
-  id, projectId, projectTitle, trackNumber, title: id, durationMs: null, status: "mixing", canRename: false, updatedAt: "2026-01-01T00:00:00Z",
+const song = (id: string, projectId: string, projectTitle: string, trackNumber: number | null, updatedAt = "2026-01-01T00:00:00Z") => ({
+  id, projectId, projectTitle, trackNumber, title: id, durationMs: null, status: "mixing", canRename: false, updatedAt,
+});
+
+it("sorts by title, or by latest change with the freshest album first", () => {
+  const songs = () => [
+    song("b", "p1", "First Light", 1, "2026-03-01T00:00:00Z"),
+    song("a", "p1", "First Light", 2, "2026-01-01T00:00:00Z"),
+    song("x", "p2", "Afterglow", null, "2026-02-01T00:00:00Z"),
+  ];
+  expect(groupByAlbum(songs(), "title").map((g) => [g.title, g.songs.map((s) => s.id)])).toEqual([
+    ["Afterglow", ["x"]],
+    ["First Light", ["a", "b"]],
+  ]);
+  expect(groupByAlbum(songs(), "updated").map((g) => [g.title, g.songs.map((s) => s.id)])).toEqual([
+    ["First Light", ["b", "a"]],
+    ["Afterglow", ["x"]],
+  ]);
 });
 
 it("puts No Album last and orders each album by track number", () => {

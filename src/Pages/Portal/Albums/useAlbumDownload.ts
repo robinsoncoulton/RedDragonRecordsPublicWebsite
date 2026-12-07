@@ -54,5 +54,5 @@ export function useAlbumDownload(albumId: string) {
     }
   };
 
-  return { start, busy, label: progress ?? "⤓ Download album", message };
+  return { start, busy, label: progress ?? "Download album", message };
 }

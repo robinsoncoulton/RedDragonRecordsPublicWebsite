@@ -7,7 +7,7 @@ import { useTheme } from "../../../Utils/Theme";
 import { getColors } from "../../../Styles/colors";
 import { Theme } from "../../../Utils/Theme/types";
 import { createPortal } from "react-dom";
-import { CommentThread, fileStreamUrl, sessions, SavedMix } from "../../../Api/portal";
+import { CommentThread, DOWNLOAD_REASONS, fileStreamUrl, sessions, SavedMix } from "../../../Api/portal";
 import { MultitrackPlayerHandle } from "../../../Components/MultitrackPlayer";
 import NoteFeed from "../Songs/NoteFeed";
 import NoteMarkers from "../Songs/NoteMarkers";
@@ -73,13 +73,6 @@ const TitleBlock = styled.div<{ theme: Theme }>`
   border-left: ${designTokens.borderWidth.strong} solid ${({ theme }) => getColors(theme).primary};
 `;
 
-const REASONS: Record<string, string> = {
-  not_released: "Download not available yet.",
-  administrative_hold: "Downloads are on hold.",
-  invoice_outstanding: "Download available once the invoice is paid.",
-  permission_denied: "Your access is listen-only.",
-  project_archived: "This session is archived.",
-};
 
 const gb = (bytes: number) => (bytes >= 1e9 ? `${(bytes / 1e9).toFixed(1)} GB` : `${Math.round(bytes / 1e6)} MB`);
 
@@ -135,7 +128,7 @@ const SessionNotes: React.FC<{
         threads={threads}
         currentMs={currentMs}
         ready={durationMs > 0}
-        hint="Notes go to everyone on this session. Click a time to jump there."
+        hint="Notes go to everyone on this recording. Click a time to jump there."
         composerLabel={(at) => `Note at ${formatTime(at / 1000)}`}
         activeId={activeId}
         onActivate={setActiveId}
@@ -194,8 +187,8 @@ const SessionDetail: React.FC = () => {
     <Page>
       <Wide theme={theme}>
         <SlideIn>
-          <LinkButton theme={theme} type="button" style={{ alignSelf: "flex-start" }} onClick={() => navigate(back.backTo ?? (stems ? "/portal/stems" : "/portal/sessions"))}>
-            ← {back.backLabel ?? (stems ? "Stems" : "Sessions")}
+          <LinkButton theme={theme} type="button" style={{ alignSelf: "flex-start" }} onClick={() => navigate(back.backTo ?? (stems ? "/portal/stems" : "/portal/multitracks"))}>
+            ← {back.backLabel ?? (stems ? "Stems" : "Multitracks")}
           </LinkButton>
           {error ? (
             <FormStatus theme={theme} $tone="error">
@@ -223,7 +216,7 @@ const SessionDetail: React.FC = () => {
                       <SubmitButtonArrow theme={theme}>↓</SubmitButtonArrow>
                     </DownloadButton>
                   ) : (
-                    <Meta theme={theme}>{REASONS[data.archive?.download.reason ?? ""] ?? "Download not available."}</Meta>
+                    <Meta theme={theme}>{DOWNLOAD_REASONS[data.archive?.download.reason ?? ""] ?? "Download not available."}</Meta>
                   )}
                   <Meta theme={theme} style={{ fontSize: designTokens.fontSize.xs }}>
                     Preview is compressed; the download is the original files.
