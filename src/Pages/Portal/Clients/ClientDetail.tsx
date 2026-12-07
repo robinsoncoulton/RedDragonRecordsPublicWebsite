@@ -7,27 +7,11 @@ import { designTokens } from "../../../DesignSystem";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
-import {
-  Client,
-  ClientMember,
-  clients,
-  Invitation,
-  library,
-  LibrarySong,
-  MemberRole,
-} from "../../../Api/portal";
+import { Client, ClientMember, clients, Invitation, MemberRole } from "../../../Api/portal";
 import { FormStatus, TextInput } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
-import { ActionButton, Meta, PageHeading, Panel, SectionTitle, SlideIn, Sweep, useListTools, useSweep } from "../IndexList";
-import { SongsByAlbum } from "../Songs";
-import { SessionsBySong, useSessionList } from "../Sessions";
-
-/** One order for every section on the page; each list maps it to its own. */
-type ClientPageSort = "az" | "updated";
-const PAGE_SORTS: { key: ClientPageSort; label: string }[] = [
-  { key: "az", label: "A–Z (albums in track order)" },
-  { key: "updated", label: "Recently updated" },
-];
+import { ActionButton, Meta, PageHeading, Panel, SectionTitle, SlideIn, Sweep, useSweep } from "../IndexList";
+import { ClientFiles, useClientFiles } from "../Files/ClientFiles";
 
 const People = styled.ul`
   list-style: none;
@@ -96,10 +80,7 @@ const ClientDetail: React.FC = () => {
   const navigate = useNavigate();
   const { go, sweepProps } = useSweep();
   const [client, setClient] = React.useState<Client | null>(null);
-  const [songs, setSongs] = React.useState<LibrarySong[] | null>(null);
-  const sessionList = useSessionList(clientId);
-  const stemList = useSessionList(clientId, "stems");
-  const { query, sort, tools } = useListTools<ClientPageSort>("rdr-sort:client", PAGE_SORTS, "Search this client’s songs, multitracks and stems");
+  const files = useClientFiles(clientId);
   const [members, setMembers] = React.useState<ClientMember[]>([]);
   const [invites, setInvites] = React.useState<Invitation[]>([]);
   const [email, setEmail] = React.useState("");
@@ -119,7 +100,6 @@ const ClientDetail: React.FC = () => {
   React.useEffect(() => {
     const fail = (e: Error) => setStatus({ tone: "error", text: e.message });
     clients.get(clientId).then(setClient, fail);
-    library.songs(clientId).then(setSongs, fail);
     loadPeople().catch(fail);
   }, [clientId, loadPeople]);
 
@@ -164,48 +144,15 @@ const ClientDetail: React.FC = () => {
             <div>
               <PageHeading
                 title={client?.displayName ?? " "}
-                summary={[
-                  songs ? `${songs.length} ${songs.length === 1 ? "song" : "songs"}` : null,
-                  sessionList.list ? `${sessionList.list.length} multitrack ${sessionList.list.length === 1 ? "recording" : "recordings"}` : null,
-                  stemList.list?.length ? `${stemList.list.length} stems` : null,
-                  `${members.length} ${members.length === 1 ? "person" : "people"}`,
-                ]
-                  .filter(Boolean)
-                  .join(" · ")}
-              />
-              {tools}
-
-              <SectionTitle>Songs</SectionTitle>
-              <SongsByAlbum
-                songs={songs}
-                sort={sort === "updated" ? "updated" : "track"}
-                query={query}
-                empty="No songs for this client yet."
-                collapsible
-                onPlayAlbum={(id, song) => go(`/portal/albums/${id}?${song ? `track=${song}` : "play"}`, backState)}
-                onOpen={(item) => go(`/portal/songs/${item.id}`, backState)}
+                summary={[...files.counts, `${members.length} ${members.length === 1 ? "person" : "people"}`].join(" · ")}
               />
 
-              <SectionTitle>Multitracks</SectionTitle>
-              <SessionsBySong
-                sort={sort === "updated" ? "updated" : "song"}
-                query={query}
-                list={sessionList.list}
-                empty="No multitracks for this client yet."
-                collapsible
-                onOpen={(id) => go(`/portal/multitracks/${id}`, backState)}
-                onChange={sessionList.update}
-              />
-
-              <SectionTitle>Stems</SectionTitle>
-              <SessionsBySong
-                sort={sort === "updated" ? "updated" : "song"}
-                query={query}
-                list={stemList.list}
-                empty="No stems for this client yet."
-                collapsible
-                onOpen={(id) => go(`/portal/stems/${id}`, backState)}
-                onChange={stemList.update}
+              <ClientFiles
+                files={files}
+                go={go}
+                backState={backState}
+                sortKey="rdr-sort:client"
+                whose="for this client "
               />
 
               <SectionTitle>People</SectionTitle>

@@ -9,7 +9,7 @@ export const useRouteNavigation = () => {
 
   const { user } = useSession();
   const items = isPortalPath(location.pathname)
-    ? portalNavItems.filter((item) => !item.staffOnly || isStaff(user))
+    ? portalNavItems.filter((item) => (item.staffOnly ? isStaff(user) : item.clientOnly ? !isStaff(user) : true))
     : mainNavItems;
   const options = items.map((item) => item.label) as NonEmptyArray<string>;
   const selectedOption =

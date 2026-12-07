@@ -46,7 +46,7 @@ export const PortalHome: React.FC = () => {
   const { user } = useSession();
   return (
     <RequireSession>
-      <Navigate to={isStaff(user) ? "/portal/clients" : "/portal/songs"} replace />
+      <Navigate to={isStaff(user) ? "/portal/clients" : "/portal/files"} replace />
     </RequireSession>
   );
 };
