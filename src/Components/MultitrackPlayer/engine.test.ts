@@ -142,3 +142,16 @@ test("stops at the end and rewinds", async () => {
   expect(engine.position()).toBe(0);
   engine.dispose();
 });
+
+it("opening loads only the chunk under the playhead, one track at a time reported", async () => {
+  const { ctx } = fakeContext();
+  const engine = new MultitrackEngine(SRC, ctx);
+  const seen: string[] = [];
+  engine.onProgress = (done, total) => seen.push(`${done}/${total}`);
+  engine.seek(0);
+  await flush();
+  expect(seen).toEqual(["0/2", "1/2", "2/2"]);
+  // Paused: chunk 1 isn't fetched until playback needs it.
+  const ranges = (global.fetch as jest.Mock).mock.calls.map((c) => c[1].headers.Range);
+  expect(ranges).toEqual(["bytes=0-99", "bytes=0-99"]);
+});

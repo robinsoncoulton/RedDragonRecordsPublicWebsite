@@ -1,5 +1,5 @@
 import React from "react";
-import styled from "styled-components";
+import styled, { keyframes } from "styled-components";
 import { designTokens } from "../../DesignSystem";
 import { getColors } from "../../Styles/colors";
 import { useTheme } from "../../Utils/Theme";
@@ -394,6 +394,27 @@ const MasterLabel = styled(Label)<{ theme: Theme }>`
   }
 `;
 
+const spin = keyframes`
+  to { transform: rotate(360deg); }
+`;
+
+/** Ring spinner in the brand red, for "Getting ready". */
+const Spinner = styled.span<{ theme: Theme }>`
+  display: inline-block;
+  width: 1rem;
+  height: 1rem;
+  margin-right: ${designTokens.spacing.sm};
+  vertical-align: -0.2em;
+  border-radius: 50%;
+  border: 2px solid ${({ theme }) => getColors(theme).border};
+  border-top-color: ${({ theme }) => getColors(theme).primary};
+  animation: ${spin} 0.8s linear infinite;
+
+  @media (prefers-reduced-motion: reduce) {
+    animation: none;
+  }
+`;
+
 const Status = styled.span<{ theme: Theme }>`
   color: ${({ theme }) => getColors(theme).textMuted};
   font-size: ${designTokens.fontSize.xs};
@@ -408,7 +429,8 @@ const Waveform: React.FC<{ peaks: Uint8Array; colour: string; dim: boolean }> = 
     const canvas = ref.current;
     if (!canvas) return;
     const draw = () => {
-      const dpr = window.devicePixelRatio || 1;
+      // Capped at 2×: a 3× phone screen would need 2.25× the canvas memory for no visible gain.
+      const dpr = Math.min(2, window.devicePixelRatio || 1);
       const { width, height } = canvas.getBoundingClientRect();
       canvas.width = Math.max(1, Math.round(width * dpr));
       canvas.height = Math.max(1, Math.round(height * dpr));
@@ -590,6 +612,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
     saveMixes(i >= 0 ? mixes.map((m, j) => (j === i ? entry : m)) : [...mixes, entry], name);
   };
   const [engineState, setEngineState] = React.useState<EngineState>("paused");
+  const [progress, setProgress] = React.useState<{ done: number; total: number } | null>(null);
   const [loop, setLoop] = React.useState<LoopRange>(null);
   const [dragLoop, setDragLoop] = React.useState<LoopRange>(null);
   const engineRef = React.useRef<MultitrackEngine | null>(null);
@@ -607,6 +630,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
   React.useEffect(() => {
     const engine = new MultitrackEngine({ ...proxy, tracks: tracks.map((t) => ({ id: t.id, group: t.group, url: trackUrl(t.assetId), chunks: t.chunks })) });
     engine.onState = setEngineState;
+    engine.onProgress = (done, total) => setProgress({ done, total });
     engineRef.current = engine;
     engine.seek(0); // start fetching the first chunk
     let frame = 0;
@@ -732,7 +756,15 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
     () => Object.fromEntries(groups.filter((g) => g.tracks.length > 1).map((g) => [g.name, busPeaks(g.tracks, peaks, gains)])),
     [groups, peaks, gains]
   );
-  const status = { paused: "", buffering: "Loading…", playing: "", error: engineRef.current?.error ?? "Playback failed" }[engineState];
+  const loading = progress !== null && progress.done < progress.total;
+  const status =
+    engineState === "error"
+      ? engineRef.current?.error ?? "Playback failed"
+      : loading
+      ? `Getting ready · ${progress.done} of ${progress.total} tracks`
+      : engineState === "buffering"
+      ? "Getting ready…"
+      : "";
 
   return (
     <Player theme={theme}>
@@ -795,7 +827,12 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
             ) : null}
           </>
         ) : null}
-        {status ? <Status theme={theme} role="status">{status}</Status> : null}
+        {status ? (
+          <Status theme={theme} role="status">
+            {engineState !== "error" ? <Spinner theme={theme} aria-hidden="true" /> : null}
+            {status}
+          </Status>
+        ) : null}
       </Transport>
 
       <Grid>

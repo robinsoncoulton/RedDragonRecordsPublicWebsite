@@ -20,8 +20,14 @@ export type LoopRange = { start: number; end: number } | null;
 const LOOKAHEAD_S = 1.5;
 const TICK_MS = 200;
 const START_DELAY_S = 0.08;
-/** Chunks kept decoded: the current one and the next two (about 18 s of every track). */
-const CHUNKS_AHEAD = 2;
+/**
+ * Chunks kept decoded while playing: the current one and the next (about 12 s of every track).
+ * Decoded audio is float32, so a 54-track session holds ~63 MB per chunk; iOS Safari kills tabs
+ * that hold much more, so stay at one ahead.
+ */
+const CHUNKS_AHEAD = 1;
+/** Decodes in flight at once; each holds its compressed and decoded copies until it finishes. */
+const MAX_DECODES = 6;
 
 export class MultitrackEngine {
   readonly ctx: AudioContext;
@@ -45,9 +51,15 @@ export class MultitrackEngine {
   /** Bumped on every stop so stale async continuations bail out. */
   private run = 0;
   private warned = false;
+  private decoding = 0;
+  private readonly decodeQueue: (() => void)[] = [];
   state: EngineState = "paused";
   error: string | null = null;
   onState: (state: EngineState) => void = () => {};
+  /** Tracks loaded so far for the chunk under the playhead, while it loads ("Getting ready · 12 of 54"). */
+  onProgress: (done: number, total: number) => void = () => {};
+  /** The chunk playback is waiting on; only its loading is reported. */
+  private waitingFor = -1;
 
   constructor(private readonly src: EngineSource, ctx?: AudioContext) {
     this.ctx = ctx ?? new AudioContext({ latencyHint: "playback", sampleRate: src.sampleRate });
@@ -108,6 +120,7 @@ export class MultitrackEngine {
     if (this.state === "playing" || this.state === "buffering") void this.startFrom(frame);
     else {
       this.pausedAt = frame;
+      this.waitingFor = this.chunkOf(frame);
       this.prefetch(frame);
     }
   }
@@ -187,6 +200,7 @@ export class MultitrackEngine {
     const run = this.run;
     if (frame >= this.src.frames) frame = this.loop?.start ?? 0;
     this.pausedAt = frame;
+    this.waitingFor = this.chunkOf(frame);
     this.setState("buffering");
     try {
       await this.load(this.chunkOf(frame));
@@ -275,7 +289,8 @@ export class MultitrackEngine {
   }
 
   private prefetch(frame: number) {
-    const wanted = this.upcoming(frame);
+    // Paused (e.g. just opened): only the chunk under the playhead, so opening a big session stays light.
+    const wanted = this.state === "paused" ? [this.chunkOf(frame)] : this.upcoming(frame);
     if (this.state === "playing") wanted.push(this.chunkOf(this.nextFrame));
     for (const k of wanted) this.load(k).catch(() => {});
     // Bounded memory: drop decoded chunks we no longer need (playing sources keep their own reference).
@@ -290,7 +305,17 @@ export class MultitrackEngine {
   private load(k: number): Promise<Map<string, AudioBuffer>> {
     let p = this.pending.get(k);
     if (!p) {
-      p = Promise.all(this.src.tracks.map(async (t) => [t.id, await this.fetchChunk(t, k)] as const)).then((entries) => {
+      const total = this.src.tracks.length;
+      let done = 0;
+      if (k === this.waitingFor) this.onProgress(0, total);
+      p = Promise.all(
+        this.src.tracks.map(async (t) => {
+          const buffer = await this.fetchChunk(t, k);
+          done++;
+          if (k === this.waitingFor) this.onProgress(done, total);
+          return [t.id, buffer] as const;
+        })
+      ).then((entries) => {
         const map = new Map(entries);
         if (this.pending.get(k) === p) this.ready.set(k, map);
         return map;
@@ -302,12 +327,20 @@ export class MultitrackEngine {
   }
 
   private async fetchChunk(t: EngineSource["tracks"][number], k: number): Promise<AudioBuffer> {
-    const res = await fetch(t.url, {
-      credentials: "include",
-      headers: { Range: `bytes=${t.chunks[k]}-${t.chunks[k + 1] - 1}` },
-      signal: this.abort.signal,
-    });
-    if (!res.ok) throw new Error(`Couldn't load audio (${res.status})`);
-    return this.ctx.decodeAudioData(await res.arrayBuffer());
+    // Wait for a decode slot, so a big session doesn't hold dozens of half-decoded chunks at once.
+    if (this.decoding >= MAX_DECODES) await new Promise<void>((go) => this.decodeQueue.push(go));
+    this.decoding++;
+    try {
+      const res = await fetch(t.url, {
+        credentials: "include",
+        headers: { Range: `bytes=${t.chunks[k]}-${t.chunks[k + 1] - 1}` },
+        signal: this.abort.signal,
+      });
+      if (!res.ok) throw new Error(`Couldn't load audio (${res.status})`);
+      return await this.ctx.decodeAudioData(await res.arrayBuffer());
+    } finally {
+      this.decoding--;
+      this.decodeQueue.shift()?.();
+    }
   }
 }
