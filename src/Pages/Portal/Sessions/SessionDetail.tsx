@@ -119,14 +119,16 @@ const SessionDetail: React.FC = () => {
   const { theme } = useTheme();
   const { sessionId = "" } = useParams();
   const navigate = useNavigate();
-  const back = (useLocation().state as BackState | null) ?? {};
+  const location = useLocation();
+  const stems = location.pathname.startsWith("/portal/stems");
+  const back = (location.state as BackState | null) ?? {};
   const [data, setData] = React.useState<Loaded | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   const [downloading, setDownloading] = React.useState(false);
   const { user } = useSession();
   const playerRef = React.useRef<MultitrackPlayerHandle>(null);
   const [lane, setLane] = React.useState<HTMLDivElement | null>(null);
-  const initialNote = new URLSearchParams(useLocation().search).get("comment");
+  const initialNote = new URLSearchParams(location.search).get("comment");
   const saveMixes = async (mixes: SavedMix[]) => {
     try {
       const saved = await sessions.setMixes(sessionId, mixes);
@@ -157,8 +159,8 @@ const SessionDetail: React.FC = () => {
     <Page>
       <Wide theme={theme}>
         <SlideIn>
-          <LinkButton theme={theme} type="button" style={{ alignSelf: "flex-start" }} onClick={() => navigate(back.backTo ?? "/portal/sessions")}>
-            ← {back.backLabel ?? "Sessions"}
+          <LinkButton theme={theme} type="button" style={{ alignSelf: "flex-start" }} onClick={() => navigate(back.backTo ?? (stems ? "/portal/stems" : "/portal/sessions"))}>
+            ← {back.backLabel ?? (stems ? "Stems" : "Sessions")}
           </LinkButton>
           {error ? (
             <FormStatus theme={theme} $tone="error">

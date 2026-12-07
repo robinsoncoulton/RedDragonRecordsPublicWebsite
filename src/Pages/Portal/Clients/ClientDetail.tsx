@@ -91,6 +91,7 @@ const ClientDetail: React.FC = () => {
   const [client, setClient] = React.useState<Client | null>(null);
   const [songs, setSongs] = React.useState<LibrarySong[] | null>(null);
   const sessionList = useSessionList(clientId);
+  const stemList = useSessionList(clientId, "stems");
   const [members, setMembers] = React.useState<ClientMember[]>([]);
   const [invites, setInvites] = React.useState<Invitation[]>([]);
   const [email, setEmail] = React.useState("");
@@ -171,6 +172,15 @@ const ClientDetail: React.FC = () => {
                 collapsible
                 onOpen={(id) => go(`/portal/sessions/${id}`, backState)}
                 onChange={sessionList.update}
+              />
+
+              <SectionTitle>Stems</SectionTitle>
+              <SessionsBySong
+                list={stemList.list}
+                empty="No stems for this client yet."
+                collapsible
+                onOpen={(id) => go(`/portal/stems/${id}`, backState)}
+                onChange={stemList.update}
               />
 
               <SectionTitle>People</SectionTitle>

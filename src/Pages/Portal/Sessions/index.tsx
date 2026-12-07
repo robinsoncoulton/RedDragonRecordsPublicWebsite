@@ -3,7 +3,7 @@ import styled from "styled-components";
 import { designTokens } from "../../../DesignSystem";
 import Page from "../../../Components/Page";
 import { useTheme } from "../../../Utils/Theme";
-import { MultitrackSession, sessions } from "../../../Api/portal";
+import { MultitrackSession, sessions, SessionType } from "../../../Api/portal";
 import { isStaff, useSession } from "../../../Api/session";
 import { FormStatus, TextInput } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
@@ -134,25 +134,26 @@ export const SessionsBySong: React.FC<{
 };
 
 /** Keeps a session list in state, with in-place updates from note edits. */
-export const useSessionList = (organisationId?: string) => {
+export const useSessionList = (organisationId?: string, type?: SessionType) => {
   const [list, setList] = React.useState<MultitrackSession[] | null>(null);
   const [error, setError] = React.useState<string | null>(null);
   React.useEffect(() => {
-    sessions.list(organisationId).then(setList, (e: Error) => setError(e.message));
-  }, [organisationId]);
+    sessions.list(organisationId, type).then(setList, (e: Error) => setError(e.message));
+  }, [organisationId, type]);
   const update = (s: MultitrackSession) => setList((l) => l?.map((x) => (x.id === s.id ? { ...x, ...s } : x)) ?? l);
   return { list, error, update };
 };
 
-const Sessions: React.FC = () => {
+/** Also the Stems page: same list and player, other project type. */
+const Sessions: React.FC<{ stems?: boolean }> = ({ stems }) => {
   const { theme } = useTheme();
   const { go, sweepProps } = useSweep();
-  const { list, error, update } = useSessionList();
+  const { list, error, update } = useSessionList(undefined, stems ? "stems" : undefined);
   return (
     <Page>
       <Shell theme={theme} $wide style={{ overflowX: "clip" }}>
         <Sweep {...sweepProps}>
-          <PortalTitle>Sessions</PortalTitle>
+          <PortalTitle>{stems ? "Stems" : "Sessions"}</PortalTitle>
           {error ? (
             <FormStatus theme={theme} $tone="error">
               {error}
@@ -160,8 +161,8 @@ const Sessions: React.FC = () => {
           ) : (
             <SessionsBySong
               list={list}
-              empty="No recording sessions yet."
-              onOpen={(id) => go(`/portal/sessions/${id}`)}
+              empty={stems ? "No stems yet." : "No recording sessions yet."}
+              onOpen={(id) => go(`/portal/${stems ? "stems" : "sessions"}/${id}`)}
               onChange={update}
             />
           )}

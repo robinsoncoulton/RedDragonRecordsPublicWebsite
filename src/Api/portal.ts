@@ -265,6 +265,7 @@ export const invitations = {
 // --- Multitrack sessions -------------------------------------------------
 // A session is a "recording_session" project published by Server/scripts/publish-multitracks.mjs:
 // Opus previews + manifest.json + one ZIP of the original WAVs. Drafts are still uploading.
+// Stems from the same bounce folder are a "stems" project with the same shape.
 
 export interface MultitrackSession {
   id: string;
@@ -320,20 +321,20 @@ interface PortalFile {
   download: { allowed: boolean; reason?: string };
 }
 
+export type SessionType = "recording_session" | "stems";
+
 export const fileStreamUrl = (fileId: string) => `${API_URL}/files/${fileId}/stream`;
 
-const isSession = (p: MultitrackSession & { type: string; status: string }) =>
-  p.type === "recording_session" && p.status !== "draft";
 
 export const sessions = {
   /** Newest first. */
-  list: async (organisationId?: string) =>
+  list: async (organisationId?: string, type: SessionType = "recording_session") =>
     (
       await allPages<MultitrackSession & { type: string; status: string }>(
         organisationId ? `/projects?organisationId=${organisationId}` : "/projects"
       )
     )
-      .filter(isSession)
+      .filter((p) => p.type === type && p.status !== "draft")
       .sort((a, b) => (b.startDate ?? b.createdAt).localeCompare(a.startDate ?? a.createdAt)),
   load: async (id: string) => {
     const [session, files] = await Promise.all([

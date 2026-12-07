@@ -69,6 +69,11 @@ export const portalNavItems: MainNavItem[] = [
     path: "/portal/sessions",
     matches: (pathname) => pathname.startsWith("/portal/sessions"),
   },
+  {
+    label: "Stems",
+    path: "/portal/stems",
+    matches: (pathname) => pathname.startsWith("/portal/stems"),
+  },
 ];
 
 export const isPortalPath = (pathname: string) => pathname.startsWith("/portal");
@@ -95,6 +100,8 @@ export const appRoutes: { path: string; element: React.ReactNode }[] = [
   { path: "/portal/songs/:songId", element: <RequireSession><SongDetail /></RequireSession> },
   { path: "/portal/sessions", element: <RequireSession><Sessions /></RequireSession> },
   { path: "/portal/sessions/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
+  { path: "/portal/stems", element: <RequireSession><Sessions stems /></RequireSession> },
+  { path: "/portal/stems/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
   { path: "/portal/albums/:albumId", element: <RequireSession><AlbumPlayer /></RequireSession> },
   { path: "/portal/profile", element: <RequireSession><Profile /></RequireSession> },
 ];
