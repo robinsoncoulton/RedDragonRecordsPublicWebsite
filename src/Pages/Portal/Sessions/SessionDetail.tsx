@@ -35,7 +35,42 @@ const Header = styled.div`
   flex-wrap: wrap;
   align-items: flex-end;
   justify-content: space-between;
-  gap: ${designTokens.spacing.lg};
+  gap: ${designTokens.spacing.lg} ${designTokens.spacing.xxl};
+  margin: ${designTokens.spacing.lg} 0 ${designTokens.spacing.xl};
+`;
+
+/** The download action and its caveat, right-aligned on wide screens. */
+const DownloadBox = styled.div`
+  display: grid;
+  justify-items: end;
+  gap: ${designTokens.spacing.sm};
+  text-align: right;
+
+  @media (max-width: 640px) {
+    justify-items: start;
+    text-align: left;
+  }
+`;
+
+/** Same button as elsewhere, at a size that sits beside the title rather than over it. */
+const DownloadButton = styled(SubmitButton)`
+  align-self: auto;
+  margin: 0;
+  min-width: 0;
+  padding: ${designTokens.spacing.sm} 3.75rem ${designTokens.spacing.sm} ${designTokens.spacing.lg};
+  font-size: ${designTokens.fontSize.sm};
+  white-space: nowrap;
+
+  @media (max-width: 640px) {
+    letter-spacing: 0.04em;
+  }
+`;
+
+/** Song title and facts, with the brand-red accent rule (as on song pages). */
+const TitleBlock = styled.div<{ theme: Theme }>`
+  min-width: 0;
+  padding-left: ${designTokens.spacing.lg};
+  border-left: ${designTokens.borderWidth.strong} solid ${({ theme }) => getColors(theme).primary};
 `;
 
 const REASONS: Record<string, string> = {
@@ -172,26 +207,28 @@ const SessionDetail: React.FC = () => {
           ) : (
             <>
               <Header>
-                <div>
+                <TitleBlock theme={theme}>
                   <PortalTitle style={{ marginBottom: designTokens.spacing.sm }}>{m.song}</PortalTitle>
                   <Meta theme={theme}>
                     {m.artist} · {sessionDate(data.session)} · {m.tracks.length} tracks · {formatTime(m.proxy.frames / m.proxy.sampleRate)} ·{" "}
                     {m.source.sampleRate / 1000} kHz{m.source.bitDepth ? ` / ${m.source.bitDepth}-bit` : ""}
                   </Meta>
                   {data.session.clientNotes ? <Meta theme={theme}>{data.session.clientNotes}</Meta> : null}
-                </div>
-                <div style={{ textAlign: "right" }}>
+                </TitleBlock>
+                <DownloadBox>
                   {data.archive?.download.allowed ? (
-                    <SubmitButton theme={theme} type="button" disabled={downloading} onClick={download} style={{ marginTop: 0 }}>
+                    <DownloadButton theme={theme} type="button" disabled={downloading} onClick={download}>
                       <SubmitButtonText>{downloading ? "Preparing…" : `Download WAVs · ${gb(m.archive.sizeBytes)}`}</SubmitButtonText>
                       <SubmitButtonFill theme={theme} />
                       <SubmitButtonArrow theme={theme}>↓</SubmitButtonArrow>
-                    </SubmitButton>
+                    </DownloadButton>
                   ) : (
                     <Meta theme={theme}>{REASONS[data.archive?.download.reason ?? ""] ?? "Download not available."}</Meta>
                   )}
-                  <Meta theme={theme}>Preview is compressed; the download is the original files.</Meta>
-                </div>
+                  <Meta theme={theme} style={{ fontSize: designTokens.fontSize.xs }}>
+                    Preview is compressed; the download is the original files.
+                  </Meta>
+                </DownloadBox>
               </Header>
               <MultitrackPlayer
                 ref={playerRef}

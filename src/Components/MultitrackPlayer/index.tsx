@@ -6,12 +6,15 @@ import { useTheme } from "../../Utils/Theme";
 import { Theme } from "../../Utils/Theme/types";
 import { MultitrackManifest, MultitrackTrack, SavedMix } from "../../Api/portal";
 import { formatTime } from "../BeforeAfterPlayer/utils";
+import { Divider, RoundPlay, rangeStyles } from "../BeforeAfterPlayer/styles";
 import { EngineState, LoopRange, MultitrackEngine } from "./engine";
 import { GroupMix, Mix, TrackMix, busPeaks, defaultMix, dbToGain, mergeMix, trackGains } from "./mixer";
 
 // Muted, distinguishable group colours that sit on the dark studio background.
 const GROUP_COLOURS = ["#c8463c", "#d9893b", "#c9b458", "#6f9b5a", "#3f8f8b", "#4f78a8", "#7d62a8", "#a85a86"];
-const STRIP = "15rem";
+const STRIP = "17.5rem";
+// Waveforms stop short of the card's right edge (its border + the cell margin); the ruler, note lane and playhead match.
+const WAVE_INSET = `calc(${designTokens.spacing.md} + 1px)`;
 
 const Player = styled.div<{ theme: Theme }>`
   color: ${({ theme }) => getColors(theme).text};
@@ -21,26 +24,33 @@ const Player = styled.div<{ theme: Theme }>`
 
 const Transport = styled.div<{ theme: Theme }>`
   position: sticky;
-  top: 0;
+  top: ${designTokens.spacing.sm};
   z-index: 2;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: ${designTokens.spacing.md} ${designTokens.spacing.lg};
-  padding: ${designTokens.spacing.md} 0;
-  background: ${({ theme }) => getColors(theme).background};
-  border-bottom: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
-`;
+  margin-bottom: ${designTokens.spacing.lg};
+  padding: ${designTokens.spacing.md} ${designTokens.spacing.lg};
+  border-radius: ${designTokens.radius.lg};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  background: color-mix(in srgb, ${({ theme }) => getColors(theme).surface} 92%, transparent);
+  backdrop-filter: blur(8px);
+  box-shadow: ${designTokens.shadow.md};
 
-const PlayButton = styled.button<{ theme: Theme }>`
-  width: 2.75rem;
-  height: 2.75rem;
-  border-radius: 50%;
-  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).text};
-  background: none;
-  color: inherit;
-  font-size: ${designTokens.fontSize.lg};
-  cursor: pointer;
+  /* Wrapped onto several lines it would cover half a phone screen. */
+  @media (max-width: 640px) {
+    position: static;
+  }
+
+  select {
+    padding: ${designTokens.spacing.xs} ${designTokens.spacing.sm};
+    border-radius: ${designTokens.radius.sm};
+    border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+    background: ${({ theme }) => getColors(theme).backgroundAccent};
+    color: inherit;
+    font: inherit;
+  }
 `;
 
 const Time = styled.span`
@@ -52,43 +62,88 @@ const Label = styled.label`
   display: inline-flex;
   align-items: center;
   gap: ${designTokens.spacing.sm};
+  font-weight: 600;
 `;
 
-const Toggle = styled.button<{ theme: Theme; $on?: boolean; $tone?: string }>`
-  min-width: 1.9rem;
-  padding: 2px ${designTokens.spacing.xs};
+const Toggle = styled.button<{ theme: Theme; $on?: boolean; $tone?: string; $text?: boolean }>`
+  min-width: 1.75rem;
+  height: ${({ $text }) => ($text ? designTokens.size.controlSm : "1.75rem")};
+  padding: 0 ${({ $text }) => ($text ? designTokens.spacing.md : "0")};
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
   border-radius: ${designTokens.radius.sm};
-  background: ${({ $on, $tone, theme }) => ($on ? $tone ?? getColors(theme).text : "transparent")};
+  background: ${({ $on, $tone, theme }) => ($on ? $tone ?? getColors(theme).text : getColors(theme).backgroundAccent)};
   color: ${({ $on, theme }) => ($on ? getColors(theme).background : "inherit")};
   font: inherit;
-  font-size: ${designTokens.fontSize.xs};
+  font-size: ${({ $text }) => ($text ? designTokens.fontSize.sm : designTokens.fontSize.xs)};
+  font-weight: 600;
+  white-space: nowrap;
   cursor: pointer;
+  transition: border-color ${designTokens.duration.fast} ${designTokens.easing.standard};
 
+  &:hover:not(:disabled) {
+    border-color: ${({ theme }) => getColors(theme).textMuted};
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
   &:focus-visible {
     outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).accent};
   }
 `;
 
+// Master meter: two rows of console-style LEDs, 7 green, 3 amber, 2 red, over METER_FLOOR_DB…0 dBFS.
+const LEDS = 12;
+const LED_PX = 9;
+const METER_FLOOR_DB = -48;
+const ledDots = `radial-gradient(circle, #000 3px, transparent 3.6px) 0 0 / ${LED_PX}px ${LED_PX}px repeat-x`;
+
 const Meter = styled.span<{ theme: Theme }>`
   display: inline-grid;
-  gap: 2px;
-  width: 6rem;
+  gap: 3px;
+  padding: 5px 7px;
+  border-radius: ${designTokens.radius.sm};
+  background: #08080a;
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  box-shadow: inset 0 1px 4px rgba(0, 0, 0, 0.8);
+  cursor: pointer;
+
   span {
-    height: 4px;
-    background: ${({ theme }) => getColors(theme).surfaceMuted};
     position: relative;
-    overflow: hidden;
+    display: block;
+    width: ${LEDS * LED_PX}px;
+    height: ${LED_PX}px;
   }
+  /* ::before is the unlit row; <i> is the lit row, revealed LED by LED. */
+  span::before,
   span > i {
+    content: "";
     position: absolute;
     inset: 0;
-    transform-origin: left;
-    transform: scaleX(0);
-    background: ${({ theme }) => getColors(theme).success};
+    background: linear-gradient(
+      90deg,
+      ${({ theme }) => getColors(theme).success} 0 ${(7 / LEDS) * 100}%,
+      ${({ theme }) => getColors(theme).warning} 0 ${(10 / LEDS) * 100}%,
+      ${({ theme }) => getColors(theme).danger} 0
+    );
+    -webkit-mask: ${ledDots};
+    mask: ${ledDots};
   }
-  span[data-clip="true"] > i {
-    background: ${({ theme }) => getColors(theme).danger};
+  span::before {
+    opacity: 0.16;
+  }
+  span > i {
+    clip-path: inset(0 100% 0 0);
+  }
+  /* Clip indicator: the last LED stays lit until the meter is clicked. */
+  span[data-clip="true"]::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: ${LED_PX}px;
+    height: ${LED_PX}px;
+    background: radial-gradient(circle, ${({ theme }) => getColors(theme).danger} 3px, transparent 3.6px);
   }
 `;
 
@@ -105,11 +160,13 @@ const Grid = styled.div`
 const Ruler = styled.div<{ theme: Theme }>`
   grid-column: 2;
   position: relative;
-  height: 1.75rem;
+  height: 2rem;
+  margin-right: ${WAVE_INSET};
   cursor: text;
-  border-bottom: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  border-bottom: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).accentLight};
   color: ${({ theme }) => getColors(theme).textMuted};
   font-size: ${designTokens.fontSize.xs};
+  font-variant-numeric: tabular-nums;
   touch-action: none;
 
   @media (max-width: 640px) {
@@ -117,13 +174,33 @@ const Ruler = styled.div<{ theme: Theme }>`
   }
 `;
 
+/** A labelled tick: a tall line with its time centred above (kept inside the ruler at the ends). */
 const Tick = styled.span`
   position: absolute;
   z-index: 1;
-  bottom: 2px;
-  padding-left: 3px;
-  border-left: 1px solid currentColor;
+  bottom: 0;
+  width: 1px;
+  height: 9px;
+  margin-left: -0.5px;
+  background: currentColor;
+`;
+
+const TickLabel = styled.span<{ $align: "start" | "middle" | "end" }>`
+  position: absolute;
+  bottom: 12px;
+  left: 0;
+  transform: translateX(${({ $align }) => ($align === "start" ? "0" : $align === "end" ? "-100%" : "-50%")});
   line-height: 1;
+  white-space: nowrap;
+`;
+
+/** Minor ticks between the labelled ones; the repeat width is set inline. */
+const MinorTicks = styled.div<{ theme: Theme }>`
+  position: absolute;
+  inset: auto 0 0 0;
+  height: 4px;
+  color: ${({ theme }) => getColors(theme).accentLight};
+  pointer-events: none;
 `;
 
 const LoopShade = styled.div<{ theme: Theme }>`
@@ -144,57 +221,166 @@ const Playhead = styled.div<{ theme: Theme }>`
   will-change: transform;
 `;
 
-const Row = styled.div<{ theme: Theme; $bus?: boolean }>`
+/** One bus (or a lone track): a card spanning both columns, its rows on the parent grid's columns. */
+const Card = styled.div<{ theme: Theme; $colour: string }>`
+  grid-column: 1 / -1;
+  display: grid;
+  grid-template-columns: subgrid;
+  margin-top: ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.md};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  border-left: ${designTokens.borderWidth.heavy} solid ${({ $colour }) => $colour};
+  background: ${({ theme }) => getColors(theme).surface};
+  overflow: hidden;
+`;
+
+const Row = styled.div<{ theme: Theme; $child?: boolean }>`
   display: contents;
   > * {
-    border-bottom: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
-    ${({ $bus, theme }) =>
-      $bus
-        ? `margin-top: ${designTokens.spacing.lg}; background: ${getColors(theme).surfaceMuted};`
-        : ""}
+    ${({ $child, theme }) => ($child ? `border-top: ${designTokens.borderWidth.thin} solid ${getColors(theme).border};` : "")}
   }
 `;
 
-const Strip = styled.div<{ $colour: string; $group?: boolean }>`
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: ${designTokens.spacing.xs} ${designTokens.spacing.sm};
-  padding: ${designTokens.spacing.sm} ${designTokens.spacing.sm} ${designTokens.spacing.sm}
-    ${({ $group }) => ($group ? designTokens.spacing.sm : designTokens.spacing.lg)};
-  border-left: 4px solid ${({ $colour }) => $colour};
+// Tree geometry (rem): the bus chevron's centre, and where its tracks (and the bus controls) start.
+const TREE_X = 1.125;
+const TREE_INDENT = 2;
+const treeLine = "1px solid color-mix(in srgb, currentColor 45%, transparent)";
+
+/**
+ * $tree: a bus header whose tracks are showing (a line drops from its chevron).
+ * $child: a track in a bus, hung off that line; $last ends the line at its elbow.
+ */
+const Strip = styled.div<{ $colour: string; $child?: boolean; $last?: boolean; $tree?: boolean }>`
+  position: relative;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  align-content: center;
+  gap: ${designTokens.spacing.xs};
+  padding: ${designTokens.spacing.sm} ${designTokens.spacing.md};
   min-width: 0;
+  background: linear-gradient(
+    to right,
+    color-mix(in srgb, ${({ $colour }) => $colour} ${({ $child }) => ($child ? 10 : 26)}%, transparent),
+    transparent
+  );
+
+  ${({ $tree }) =>
+    $tree
+      ? `
+    > :last-child { padding-left: ${TREE_INDENT - 0.75}rem; }
+    &::after {
+      content: "";
+      position: absolute;
+      left: ${TREE_X}rem;
+      top: 2.1rem;
+      bottom: -1px;
+      border-left: ${treeLine};
+    }`
+      : ""}
+
+  ${({ $child, $last, $colour }) =>
+    $child
+      ? `
+    margin-left: ${TREE_INDENT}rem;
+    border-left: 2px solid color-mix(in srgb, ${$colour} 80%, transparent);
+    &::before {
+      content: "";
+      position: absolute;
+      left: calc(${TREE_X - TREE_INDENT}rem - 2px); /* offsets are from inside the 2px bar */
+      top: -1px;
+      bottom: ${$last ? "50%" : "0"};
+      width: ${TREE_INDENT - TREE_X}rem;
+      border-left: ${treeLine};
+      ${$last ? `border-bottom: ${treeLine}; border-bottom-left-radius: 4px;` : ""}
+    }
+    ${
+      $last
+        ? ""
+        : `&::after {
+      content: "";
+      position: absolute;
+      left: calc(${TREE_X - TREE_INDENT}rem - 2px); /* offsets are from inside the 2px bar */
+      top: 50%;
+      width: ${TREE_INDENT - TREE_X}rem;
+      border-top: ${treeLine};
+    }`
+    }`
+      : ""}
 
   input[type="range"] {
-    width: 5.5rem;
-    accent-color: ${({ $colour }) => $colour};
+    flex: 1;
+    min-width: 4rem;
+    ${({ $colour }) => rangeStyles($colour, "rgba(255, 255, 255, 0.12)")}
   }
+
+  /* Stacked layout puts each waveform between rows, which would break the tree into pieces. */
+  @media (max-width: 640px) {
+    &::before,
+    &::after {
+      display: none;
+    }
+  }
+`;
+
+const Controls = styled.div`
+  display: flex;
+  align-items: center;
+  gap: ${designTokens.spacing.xs};
 `;
 
 const Name = styled.span<{ $group?: boolean }>`
-  flex: 1 0 100%;
+  display: flex;
+  align-items: center;
+  gap: ${designTokens.spacing.sm};
+  min-width: 0;
   overflow: hidden;
-  text-overflow: ellipsis;
   white-space: nowrap;
+  font-size: ${({ $group }) => ($group ? designTokens.fontSize.md : designTokens.fontSize.sm)};
   font-weight: ${({ $group }) => ($group ? 600 : 400)};
+
+  > span:first-of-type {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+`;
+
+const Badge = styled.span<{ theme: Theme }>`
+  flex-shrink: 0;
+  padding: 1px ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.sm};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  background: ${({ theme }) => getColors(theme).backgroundAccent};
+  color: ${({ theme }) => getColors(theme).textMuted};
+  font-size: ${designTokens.fontSize.xs};
+  font-weight: 400;
 `;
 
 const Collapse = styled.button`
+  display: inline-grid;
+  place-items: center;
+  width: 1.25rem;
+  height: 1.25rem;
+  margin-left: -${designTokens.spacing.xs};
   background: none;
   border: 0;
   padding: 0;
   color: inherit;
-  font: inherit;
-  font-weight: 600;
+  font-size: ${designTokens.fontSize.xs};
   cursor: pointer;
-  text-align: left;
+  transition: transform ${designTokens.duration.fast} ${designTokens.easing.standard};
+
+  &[aria-expanded="false"] {
+    transform: rotate(-90deg);
+  }
 `;
 
 const WaveCell = styled.div`
   position: relative;
-  min-height: 3.5rem;
+  min-height: 4rem;
+  margin-right: ${designTokens.spacing.md};
   cursor: pointer;
 `;
+
 
 const Canvas = styled.canvas`
   position: absolute;
@@ -203,8 +389,16 @@ const Canvas = styled.canvas`
   height: 100%;
 `;
 
+const MasterLabel = styled(Label)<{ theme: Theme }>`
+  input[type="range"] {
+    width: 7rem;
+    ${({ theme }) => rangeStyles(getColors(theme).info, getColors(theme).accent)}
+  }
+`;
+
 const Status = styled.span<{ theme: Theme }>`
   color: ${({ theme }) => getColors(theme).textMuted};
+  font-size: ${designTokens.fontSize.xs};
 `;
 
 const decodePeaks = (b64: string) => Uint8Array.from(atob(b64), (c) => c.charCodeAt(0));
@@ -224,7 +418,7 @@ const Waveform: React.FC<{ peaks: Uint8Array; colour: string; dim: boolean }> = 
       if (!g) return;
       g.clearRect(0, 0, canvas.width, canvas.height);
       g.fillStyle = colour;
-      g.globalAlpha = dim ? 0.3 : 0.85;
+      g.globalAlpha = dim ? 0.25 : 0.95;
       const mid = canvas.height / 2;
       for (let x = 0; x < canvas.width; x++) {
         const from = Math.floor((x / canvas.width) * peaks.length);
@@ -255,6 +449,7 @@ const Fader: React.FC<{ label: string; value: number; onChange: (db: number) => 
     aria-label={label}
     aria-valuetext={dbLabel(value)}
     title={dbLabel(value)}
+    style={{ "--fill": `${((value + 60) / 72) * 100}%` } as React.CSSProperties}
     onChange={(e) => onChange(Number(e.target.value))}
     onDoubleClick={() => onChange(0)}
   />
@@ -338,6 +533,7 @@ const MarkerLane = styled.div`
   grid-column: 2;
   position: relative;
   height: 26px;
+  margin-right: ${WAVE_INSET};
   z-index: 1;
 
   /* A note bubble pops up over the ruler and the sticky transport. */
@@ -426,7 +622,9 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
         engine.peaks().forEach((p, i) => {
           hold[i] = Math.max(p, hold[i] * 0.92);
           const bar = bars[i] as HTMLElement;
-          (bar.firstElementChild as HTMLElement).style.transform = `scaleX(${Math.min(1, hold[i])})`;
+          const db = hold[i] > 0 ? 20 * Math.log10(hold[i]) : -Infinity;
+          const lit = Math.round(Math.max(0, Math.min(1, (db - METER_FLOOR_DB) / -METER_FLOOR_DB)) * LEDS);
+          (bar.firstElementChild as HTMLElement).style.clipPath = `inset(0 ${100 - (lit / LEDS) * 100}% 0 0)`;
           if (p >= 1) bar.dataset.clip = "true";
         });
       }
@@ -520,7 +718,17 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
   };
 
   const shownLoop = dragLoop ?? loop;
-  const tickStep = [5, 10, 15, 30, 60, 120, 300, 600].find((s) => duration / s <= 12) ?? 1200;
+  // About one labelled tick per 70px of ruler, so labels never collide on narrow screens.
+  const [rulerWidth, setRulerWidth] = React.useState(840);
+  const rulerObserver = React.useRef<ResizeObserver | null>(null);
+  const rulerRef = React.useCallback((el: HTMLDivElement | null) => {
+    rulerObserver.current?.disconnect();
+    if (!el) return;
+    rulerObserver.current = new ResizeObserver(([entry]) => setRulerWidth(entry.contentRect.width));
+    rulerObserver.current.observe(el);
+  }, []);
+  const maxTicks = Math.max(3, Math.floor(rulerWidth / 70));
+  const tickStep = [5, 10, 15, 30, 60, 120, 300, 600].find((s) => duration / s <= maxTicks) ?? 1200;
   const gains = React.useMemo(() => trackGains(tracks, mix), [tracks, mix]);
   const busWaves = React.useMemo(
     () => Object.fromEntries(groups.filter((g) => g.tracks.length > 1).map((g) => [g.name, busPeaks(g.tracks, peaks, gains)])),
@@ -531,25 +739,28 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
   return (
     <Player theme={theme}>
       <Transport theme={theme}>
-        <PlayButton theme={theme} type="button" onClick={toggle} aria-label={engineState === "paused" || engineState === "error" ? "Play" : "Pause"}>
+        <RoundPlay theme={theme} type="button" onClick={toggle} aria-label={engineState === "paused" || engineState === "error" ? "Play" : "Pause"}>
           {engineState === "paused" || engineState === "error" ? "▶" : "❚❚"}
-        </PlayButton>
+        </RoundPlay>
         <Time ref={timeRef}>0:00 / {formatTime(duration)}</Time>
-        <Label>
+        <Divider theme={theme} />
+        <MasterLabel theme={theme}>
           Master
           <Fader label="Master volume" value={mix.masterDb} onChange={(masterDb) => setMix((m) => ({ ...m, masterDb }))} />
-        </Label>
+        </MasterLabel>
         <Meter theme={theme} ref={meterRef} aria-hidden="true" title="Output (red = clipped; click to reset)" onClick={() => meterRef.current?.querySelectorAll("span").forEach((s) => delete (s as HTMLElement).dataset.clip)}>
           <span><i /></span>
           <span><i /></span>
         </Meter>
+        <Divider theme={theme} />
         {loop ? (
-          <Toggle theme={theme} type="button" $on onClick={() => setLoop(null)} aria-label="Clear loop">
+          <Toggle theme={theme} type="button" $on $text $tone="#e8c547" onClick={() => setLoop(null)} aria-label="Clear loop">
             Loop {formatTime(loop.start)}–{formatTime(loop.end)} ✕
           </Toggle>
         ) : (
           <Status theme={theme}>Drag the timeline to loop</Status>
         )}
+        <Divider theme={theme} />
         <Label>
           Mix
           <select value={selected} onChange={(e) => choose(e.target.value)} aria-label="Load a mix">
@@ -565,11 +776,11 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
         </Label>
         {onSaveMixes ? (
           <>
-            <Toggle theme={theme} type="button" disabled={saving} onClick={saveAs} title="Clients hear the first saved mix by default">
+            <Toggle theme={theme} type="button" $text disabled={saving} onClick={saveAs} title="Clients hear the first saved mix by default">
               Save mix…
             </Toggle>
             {mixes.findIndex((m) => m.name === selected) > 0 ? (
-              <Toggle theme={theme} type="button" disabled={saving} onClick={() => saveMixes([mixes.find((m) => m.name === selected)!, ...mixes.filter((m) => m.name !== selected)], selected)}>
+              <Toggle theme={theme} type="button" $text disabled={saving} onClick={() => saveMixes([mixes.find((m) => m.name === selected)!, ...mixes.filter((m) => m.name !== selected)], selected)}>
                 Make default
               </Toggle>
             ) : null}
@@ -577,6 +788,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
               <Toggle
                 theme={theme}
                 type="button"
+                $text
                 disabled={saving}
                 onClick={() => window.confirm(`Delete the mix “${selected}”?`) && saveMixes(mixes.filter((m) => m.name !== selected), "")}
               >
@@ -589,12 +801,19 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
       </Transport>
 
       <Grid>
-        <Ruler theme={theme} {...rulerHandlers} role="slider" aria-label="Timeline" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={0} tabIndex={-1}>
-          {Array.from({ length: Math.floor(duration / tickStep) + 1 }, (_, i) => (
-            <Tick key={i} style={{ left: `${((i * tickStep) / duration) * 100}%` }}>
-              {formatTime(i * tickStep)}
-            </Tick>
-          ))}
+        <Ruler ref={rulerRef} theme={theme} {...rulerHandlers} role="slider" aria-label="Timeline" aria-valuemin={0} aria-valuemax={Math.round(duration)} aria-valuenow={0} tabIndex={-1}>
+          {Array.from({ length: Math.floor(duration / tickStep) + 1 }, (_, i) => {
+            const t = i * tickStep;
+            return (
+              <Tick key={i} style={{ left: `${(t / duration) * 100}%` }}>
+                <TickLabel $align={i === 0 ? "start" : duration - t < tickStep * 0.4 ? "end" : "middle"}>{formatTime(t)}</TickLabel>
+              </Tick>
+            );
+          })}
+          <MinorTicks
+            theme={theme}
+            style={{ background: `repeating-linear-gradient(to right, currentColor 0 1px, transparent 1px ${((tickStep / 5) / duration) * 100}%)` }}
+          />
           {shownLoop ? <LoopShade theme={theme} style={{ left: `${(shownLoop.start / duration) * 100}%`, width: `${((shownLoop.end - shownLoop.start) / duration) * 100}%` }} /> : null}
         </Ruler>
         {laneRef ? <MarkerLane ref={laneRef} /> : null}
@@ -603,19 +822,23 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
           const gm = mix.groups[group.name];
           const single = group.tracks.length === 1 ? group.tracks[0] : null;
           return (
-            <React.Fragment key={group.name}>
+            <Card key={group.name} theme={theme} $colour={group.colour}>
               {single ? null : (
-                <Row theme={theme} $bus>
-                  <Strip $colour={group.colour} $group>
+                <Row theme={theme}>
+                  <Strip $colour={group.colour} $tree={!gm.collapsed}>
                     <Name $group>
-                      <Collapse type="button" aria-expanded={!gm.collapsed} onClick={() => setGroup(group.name, { collapsed: !gm.collapsed })}>
-                        {gm.collapsed ? "▸" : "▾"} {group.name} ({group.tracks.length})
+                      <Collapse type="button" aria-expanded={!gm.collapsed} aria-label={`${gm.collapsed ? "Show" : "Hide"} ${group.name} tracks`} onClick={() => setGroup(group.name, { collapsed: !gm.collapsed })}>
+                        ▼
                       </Collapse>
+                      <span>{group.name} ({group.tracks.length})</span>
+                      <Badge theme={theme}>Bus</Badge>
                     </Name>
-                    <Toggle theme={theme} type="button" $on={gm.mute} $tone="#d9893b" aria-pressed={gm.mute} aria-label={`Mute ${group.name}`} onClick={() => setGroup(group.name, { mute: !gm.mute })}>M</Toggle>
-                    <Toggle theme={theme} type="button" $on={gm.solo} $tone="#c9b458" aria-pressed={gm.solo} aria-label={`Solo ${group.name}`} onClick={() => setGroup(group.name, { solo: !gm.solo })}>S</Toggle>
-                    <Fader label={`${group.name} bus volume`} value={gm.volumeDb} onChange={(volumeDb) => setGroup(group.name, { volumeDb })} />
-                    <PanKnob theme={theme} colour={group.colour} label={`${group.name} bus pan`} value={gm.pan} onChange={(pan) => setGroup(group.name, { pan })} />
+                    <Controls>
+                      <Toggle theme={theme} type="button" $on={gm.mute} $tone="#d9893b" aria-pressed={gm.mute} aria-label={`Mute ${group.name}`} onClick={() => setGroup(group.name, { mute: !gm.mute })}>M</Toggle>
+                      <Toggle theme={theme} type="button" $on={gm.solo} $tone="#c9b458" aria-pressed={gm.solo} aria-label={`Solo ${group.name}`} onClick={() => setGroup(group.name, { solo: !gm.solo })}>S</Toggle>
+                      <Fader label={`${group.name} bus volume`} value={gm.volumeDb} onChange={(volumeDb) => setGroup(group.name, { volumeDb })} />
+                      <PanKnob theme={theme} colour={group.colour} label={`${group.name} bus pan`} value={gm.pan} onChange={(pan) => setGroup(group.name, { pan })} />
+                    </Controls>
                   </Strip>
                   <WaveCell onPointerDown={(e) => engineRef.current?.seek(timeAt(e))}>
                     <Waveform peaks={busWaves[group.name]} colour={group.colour} dim={group.tracks.every((t) => gains[t.id] === 0)} />
@@ -624,12 +847,14 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
               )}
               {gm.collapsed && !single
                 ? null
-                : group.tracks.map((t) => (
+                : group.tracks.map((t, i) => (
                     <TrackRow
                       key={t.id}
                       theme={theme}
                       track={t}
                       label={t.name}
+                      child={!single}
+                      last={i === group.tracks.length - 1}
                       mix={mix.tracks[t.id]}
                       colour={group.colour}
                       peaks={peaks[t.id]}
@@ -638,7 +863,7 @@ export const MultitrackPlayer = React.forwardRef<MultitrackPlayerHandle, {
                       onSeek={(e) => engineRef.current?.seek(timeAt(e))}
                     />
                   ))}
-            </React.Fragment>
+            </Card>
           );
         })}
 
@@ -657,7 +882,7 @@ const PlayheadLane = styled.div`
   top: 0;
   bottom: 0;
   left: ${STRIP};
-  right: 0;
+  right: ${WAVE_INSET};
   pointer-events: none;
 
   @media (max-width: 640px) {
@@ -669,21 +894,29 @@ const TrackRow: React.FC<{
   theme: Theme;
   track: MultitrackTrack;
   label: string;
+  /** Sits under a bus header. */
+  child: boolean;
+  /** The bus's last track: its tree line ends here. */
+  last: boolean;
   mix: TrackMix;
   colour: string;
   peaks: Uint8Array;
   silent: boolean;
   onChange: (patch: Partial<TrackMix>) => void;
   onSeek: (e: React.PointerEvent<HTMLElement>) => void;
-}> = ({ theme, track, label, mix, colour, peaks, silent, onChange, onSeek }) => (
-  <Row theme={theme}>
-    <Strip $colour={colour} title={`${track.file}${track.channels === 2 ? " (stereo)" : ""}`}>
-      <Name>{label}</Name>
+}> = ({ theme, track, label, child, last, mix, colour, peaks, silent, onChange, onSeek }) => (
+  <Row theme={theme} $child={child}>
+    <Strip $colour={colour} $child={child} $last={last} title={`${track.file}${track.channels === 2 ? " (stereo)" : ""}`}>
+      <Name $group={!child}>
+        <span>{label}</span>
+      </Name>
+      <Controls>
       <Toggle theme={theme} type="button" $on={mix.mute} $tone="#d9893b" aria-pressed={mix.mute} aria-label={`Mute ${track.name}`} onClick={() => onChange({ mute: !mix.mute })}>M</Toggle>
       <Toggle theme={theme} type="button" $on={mix.solo} $tone="#c9b458" aria-pressed={mix.solo} aria-label={`Solo ${track.name}`} onClick={() => onChange({ solo: !mix.solo })}>S</Toggle>
       <Toggle theme={theme} type="button" $on={mix.invert} aria-pressed={mix.invert} aria-label={`Invert polarity of ${track.name}`} title="Invert polarity" onClick={() => onChange({ invert: !mix.invert })}>Ø</Toggle>
       <Fader label={`${track.name} volume`} value={mix.volumeDb} onChange={(volumeDb) => onChange({ volumeDb })} />
       <PanKnob theme={theme} colour={colour} label={`${track.name} pan`} value={mix.pan} onChange={(pan) => onChange({ pan })} />
+      </Controls>
     </Strip>
     <WaveCell onPointerDown={onSeek}>
       <Waveform peaks={peaks} colour={colour} dim={silent} />

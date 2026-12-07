@@ -4,8 +4,11 @@ import { TrackSelect } from "./TrackSelect";
 import { VuMeter, VuMeterHandle } from "./VuMeter";
 import {
   ControlButton,
+  Divider,
+  RoundPlay,
   Row,
   Shell,
+  TransportVolume,
   VolumeLabel,
   VolumeRow,
   VolumeSlider,
@@ -77,6 +80,7 @@ const BeforeAfterPlayer = React.forwardRef<BeforeAfterPlayerHandle, BeforeAfterP
       const ratio = total > 0 ? clamp01(offset / total) : 0;
       if (progressSliderRef.current && !engine.isScrubbing()) {
         progressSliderRef.current.value = String(Math.round(ratio * 1000));
+        progressSliderRef.current.style.setProperty("--fill", `${ratio * 100}%`);
       }
       if (currentTimeRef.current) {
         currentTimeRef.current.textContent = formatTime(offset);
@@ -182,14 +186,16 @@ const BeforeAfterPlayer = React.forwardRef<BeforeAfterPlayerHandle, BeforeAfterP
     return (
       <Shell ref={shellRef} theme={theme}>
         <Row>
-          <ControlButton
+          <RoundPlay
             theme={theme}
             type="button"
             onClick={engine.togglePlay}
             disabled={!engine.ready}
+            aria-label={!engine.ready ? "Loading" : engine.playing ? "Pause" : "Play"}
           >
-            {!engine.ready ? "Loading" : engine.playing ? "Pause" : "Play"}
-          </ControlButton>
+            {!engine.ready ? "…" : engine.playing ? "❚❚" : "▶"}
+          </RoundPlay>
+          <Divider theme={theme} />
           <ControlButton
             theme={theme}
             type="button"
@@ -210,6 +216,21 @@ const BeforeAfterPlayer = React.forwardRef<BeforeAfterPlayerHandle, BeforeAfterP
               {Math.round(engine.tempo.bpm)} BPM
             </ControlButton>
           ) : null}
+          <TransportVolume>
+            <VolumeLabel>Volume</VolumeLabel>
+            <VolumeSlider
+              theme={theme}
+              type="range"
+              min={0}
+              max={100}
+              step={1}
+              value={Math.round(engine.volume * 100)}
+              style={{ "--fill": `${Math.round(engine.volume * 100)}%` } as React.CSSProperties}
+              onChange={(event) => engine.setVolume(Number(event.target.value) / 100)}
+              aria-label="Global volume"
+            />
+            <VolumeValue>{Math.round(engine.volume * 100)}%</VolumeValue>
+          </TransportVolume>
         </Row>
 
         {tracks.length > 1 ? (
@@ -278,6 +299,7 @@ const BeforeAfterPlayer = React.forwardRef<BeforeAfterPlayerHandle, BeforeAfterP
               max={1000}
               step={1}
               defaultValue={0}
+              style={{ "--fill": "0%" } as React.CSSProperties}
               disabled={!engine.ready}
               aria-label="Seek"
               onPointerDown={engine.beginScrub}
@@ -303,21 +325,6 @@ const BeforeAfterPlayer = React.forwardRef<BeforeAfterPlayerHandle, BeforeAfterP
         ) : null}
 
         {showMeter ? <VuMeter ref={vuRef} theme={theme} /> : null}
-
-        <VolumeRow>
-          <VolumeLabel>Volume</VolumeLabel>
-          <VolumeSlider
-            theme={theme}
-            type="range"
-            min={0}
-            max={100}
-            step={1}
-            value={Math.round(engine.volume * 100)}
-            onChange={(event) => engine.setVolume(Number(event.target.value) / 100)}
-            aria-label="Global volume"
-          />
-          <VolumeValue>{Math.round(engine.volume * 100)}%</VolumeValue>
-        </VolumeRow>
       </Shell>
     );
   }

@@ -1,18 +1,19 @@
-import styled from "styled-components";
+import styled, { css } from "styled-components";
 import { designTokens } from "../../DesignSystem";
 import { getColors } from "../../Styles/colors";
 import { ThemedElementProps } from "../../Utils/Theme/types";
 
 export const Shell = styled.div<ThemedElementProps>`
   display: grid;
-  gap: ${designTokens.spacing.md};
+  gap: ${designTokens.spacing.lg};
   width: 100%;
-  padding: ${designTokens.spacing.lg};
+  padding: ${designTokens.spacing.lg} ${designTokens.spacing.xl} ${designTokens.spacing.xl};
   box-sizing: border-box;
+  border-radius: ${designTokens.radius.lg};
   color: ${({ theme }) => getColors(theme).text};
   background: color-mix(
     in srgb,
-    ${({ theme }) => getColors(theme).surfaceMuted}
+    ${({ theme }) => getColors(theme).surface}
       calc(100% - var(--energy, 0) * 16%),
     ${({ theme }) => getColors(theme).primary}
   );
@@ -33,9 +34,108 @@ export const Shell = styled.div<ThemedElementProps>`
 export const Row = styled.div`
   display: flex;
   align-items: center;
-  gap: ${designTokens.spacing.sm};
+  gap: ${designTokens.spacing.md};
   flex-wrap: wrap;
 `;
+
+/* Shared with MultitrackPlayer so both players read as one system. */
+
+/** Round transport button with the brand-red ring. */
+export const RoundPlay = styled.button<ThemedElementProps>`
+  display: inline-grid;
+  place-items: center;
+  flex-shrink: 0;
+  width: ${designTokens.size.controlLg};
+  height: ${designTokens.size.controlLg};
+  padding: 0;
+  border-radius: ${designTokens.radius.round};
+  border: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+  background: radial-gradient(circle at 50% 35%, ${({ theme }) => getColors(theme).surfaceMuted}, ${({ theme }) =>
+      getColors(theme).backgroundAccent});
+  color: ${({ theme }) => getColors(theme).text};
+  font-size: ${designTokens.fontSize.md};
+  cursor: pointer;
+  box-shadow: 0 0 0.75rem color-mix(in srgb, ${({ theme }) => getColors(theme).primary} 35%, transparent);
+  transition: box-shadow ${designTokens.duration.fast} ${designTokens.easing.standard};
+
+  &:hover:not(:disabled) {
+    box-shadow: 0 0 1.25rem color-mix(in srgb, ${({ theme }) => getColors(theme).primary} 60%, transparent);
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: progress;
+  }
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).text};
+    outline-offset: 2px;
+  }
+`;
+
+/** Thin vertical rule between transport groups. */
+export const Divider = styled.span<ThemedElementProps>`
+  align-self: stretch;
+  width: 1px;
+  margin: ${designTokens.spacing.xs} 0;
+  background: ${({ theme }) => getColors(theme).border};
+
+  @media (max-width: 640px) {
+    display: none;
+  }
+`;
+
+/**
+ * Slim fader: filled track up to the thumb, light round thumb.
+ * The element sets --fill (0–100%) from its value.
+ */
+export const rangeStyles = (colour: string, track: string) => css`
+  appearance: none;
+  height: 1rem;
+  background: none;
+  cursor: pointer;
+  --track: linear-gradient(to right, ${colour} 0 var(--fill, 50%), ${track} var(--fill, 50%) 100%);
+
+  &::-webkit-slider-runnable-track {
+    height: 4px;
+    border-radius: ${designTokens.radius.pill};
+    background: var(--track);
+  }
+  &::-moz-range-track {
+    height: 4px;
+    border-radius: ${designTokens.radius.pill};
+    background: var(--track);
+  }
+  &::-webkit-slider-thumb {
+    appearance: none;
+    width: 0.9rem;
+    height: 0.9rem;
+    margin-top: calc(2px - 0.45rem);
+    border-radius: 50%;
+    border: 0;
+    background: radial-gradient(circle at 40% 35%, #ffffff, #b9b9be);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  }
+  &::-moz-range-thumb {
+    width: 0.9rem;
+    height: 0.9rem;
+    border-radius: 50%;
+    border: 0;
+    background: radial-gradient(circle at 40% 35%, #ffffff, #b9b9be);
+    box-shadow: 0 1px 3px rgba(0, 0, 0, 0.6);
+  }
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${colour};
+    outline-offset: 2px;
+    border-radius: ${designTokens.radius.sm};
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+`;
+
+/** Level meter gradient: green → highlight → red. */
+export const meterGradient = (colours: { success: string; brandHighlight: string; primary: string }) =>
+  `linear-gradient(90deg, ${colours.success} 0%, ${colours.brandHighlight} 68%, ${colours.primary} 100%)`;
 
 export const ControlButton = styled.button<ThemedElementProps & { $active?: boolean }>`
   appearance: none;
@@ -46,11 +146,12 @@ export const ControlButton = styled.button<ThemedElementProps & { $active?: bool
     $active ? getColors(theme).primary : "transparent"};
   color: ${({ theme, $active }) =>
     $active ? getColors(theme).background : getColors(theme).primary};
-  min-width: 5.5rem;
-  height: 2.5rem;
+  min-width: 4.5rem;
+  height: ${designTokens.size.controlSm};
   padding: 0 ${designTokens.spacing.md};
+  border-radius: ${designTokens.radius.sm};
   font-family: var(--font-body);
-  font-size: ${designTokens.fontSize.sm};
+  font-size: ${designTokens.fontSize.xs};
   letter-spacing: 0.06em;
   text-transform: uppercase;
   cursor: pointer;
@@ -70,8 +171,13 @@ export const ControlButton = styled.button<ThemedElementProps & { $active?: bool
 
 export const SideToggle = styled.div<ThemedElementProps>`
   display: inline-flex;
+  justify-self: start;
+  gap: 2px;
   max-width: 100%;
   overflow-x: auto;
+  padding: 3px;
+  border-radius: ${designTokens.radius.md};
+  background: ${({ theme }) => getColors(theme).backgroundAccent};
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
 `;
 
@@ -79,11 +185,12 @@ export const SideButton = styled.button<ThemedElementProps & { $active?: boolean
   appearance: none;
   border: 0;
   margin: 0;
-  min-width: 4.5rem;
-  height: 2.5rem;
+  min-width: 4rem;
+  height: ${designTokens.size.controlSm};
   padding: 0 ${designTokens.spacing.md};
+  border-radius: ${designTokens.radius.sm};
   font-family: var(--font-body);
-  font-size: ${designTokens.fontSize.sm};
+  font-size: ${designTokens.fontSize.xs};
   letter-spacing: 0.06em;
   text-transform: uppercase;
   white-space: nowrap;
@@ -115,8 +222,9 @@ export const NavButton = styled.button<ThemedElementProps>`
   background: transparent;
   color: ${({ theme }) => getColors(theme).primary};
   min-width: 3.5rem;
-  height: 2.5rem;
+  height: ${designTokens.size.controlSm};
   padding: 0 ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.sm};
   font-family: var(--font-body);
   font-size: ${designTokens.fontSize.sm};
   letter-spacing: 0.06em;
@@ -191,8 +299,17 @@ export const VolumeValue = styled.span`
 
 export const VolumeSlider = styled.input<ThemedElementProps>`
   width: 100%;
-  accent-color: ${({ theme }) => getColors(theme).primary};
-  cursor: pointer;
+  min-width: 0;
+  ${({ theme }) => rangeStyles(getColors(theme).primary, getColors(theme).accent)}
+`;
+
+/** Compact volume control at the end of the transport row. */
+export const TransportVolume = styled.label`
+  display: grid;
+  grid-template-columns: auto minmax(5rem, 9rem) 2.75rem;
+  align-items: center;
+  gap: ${designTokens.spacing.sm};
+  margin-left: auto;
 `;
 
 export const WaveformStack = styled.div<ThemedElementProps>`
@@ -200,7 +317,8 @@ export const WaveformStack = styled.div<ThemedElementProps>`
   width: 100%;
   overflow: hidden;
   cursor: pointer;
-  background: ${({ theme }) => getColors(theme).background};
+  border-radius: ${designTokens.radius.md};
+  background: ${({ theme }) => getColors(theme).backgroundAccent};
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
   touch-action: none;
 `;
@@ -263,7 +381,8 @@ export const MeterTrack = styled.div<ThemedElementProps>`
   position: relative;
   height: 0.55rem;
   overflow: hidden;
-  background: ${({ theme }) => getColors(theme).background};
+  border-radius: ${designTokens.radius.pill};
+  background: ${({ theme }) => getColors(theme).backgroundAccent};
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
 `;
 
@@ -273,12 +392,7 @@ export const MeterFill = styled.span<ThemedElementProps>`
   height: 100%;
   transform: scaleX(0);
   transform-origin: left center;
-  background: linear-gradient(
-    90deg,
-    ${({ theme }) => getColors(theme).success} 0%,
-    ${({ theme }) => getColors(theme).brandHighlight} 68%,
-    ${({ theme }) => getColors(theme).primary} 100%
-  );
+  background: ${({ theme }) => meterGradient(getColors(theme))};
 `;
 
 export const MeterHold = styled.span<ThemedElementProps>`

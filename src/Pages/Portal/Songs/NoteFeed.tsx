@@ -9,7 +9,6 @@ import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { Comment, CommentThread, songPage } from "../../../Api/portal";
 import { isStaff, useSession } from "../../../Api/session";
 import { TextArea } from "../../Join/styles";
-import { LinkButton } from "../../Login/styles";
 
 export const Muted = styled.p<ThemedElementProps>`
   margin: 0;
@@ -23,18 +22,110 @@ const NoteBar = styled.div`
   justify-content: space-between;
   gap: ${designTokens.spacing.lg};
   flex-wrap: wrap;
+  margin-top: ${designTokens.spacing.lg};
 `;
 
 const Composer = styled.form`
   display: flex;
   flex-direction: column;
   gap: ${designTokens.spacing.sm};
+
+  label {
+    font-size: ${designTokens.fontSize.sm};
+    font-weight: 600;
+  }
 `;
 
 const ComposerActions = styled.div`
   display: flex;
-  gap: ${designTokens.spacing.lg};
+  gap: ${designTokens.spacing.sm};
   justify-content: flex-end;
+`;
+
+/** Outlined action in the brand red; $solid for the confirming action. */
+const PrimaryButton = styled.button<ThemedElementProps & { $solid?: boolean }>`
+  display: inline-flex;
+  align-items: center;
+  gap: ${designTokens.spacing.xs};
+  height: ${designTokens.size.controlSm};
+  padding: 0 ${designTokens.spacing.md};
+  border-radius: ${designTokens.radius.sm};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).primary};
+  background: ${({ theme, $solid }) => ($solid ? getColors(theme).primary : "transparent")};
+  color: ${({ theme, $solid }) => ($solid ? getColors(theme).white : getColors(theme).primary)};
+  font: inherit;
+  font-size: ${designTokens.fontSize.sm};
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background ${designTokens.duration.fast} ${designTokens.easing.standard},
+    color ${designTokens.duration.fast} ${designTokens.easing.standard};
+
+  &:hover:not(:disabled) {
+    background: ${({ theme }) => getColors(theme).primary};
+    color: ${({ theme }) => getColors(theme).white};
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+    outline-offset: 2px;
+  }
+`;
+
+/** Quiet text action (Edit, Delete, Reply, Cancel). */
+const GhostButton = styled.button<ThemedElementProps>`
+  padding: ${designTokens.spacing.xxs} 0;
+  border: 0;
+  background: none;
+  color: ${({ theme }) => getColors(theme).textMuted};
+  font: inherit;
+  font-size: ${designTokens.fontSize.xs};
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+  cursor: pointer;
+  transition: color ${designTokens.duration.fast} ${designTokens.easing.standard};
+
+  &:hover:not(:disabled) {
+    color: ${({ theme }) => getColors(theme).text};
+  }
+  &:disabled {
+    opacity: 0.5;
+    cursor: default;
+  }
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+    outline-offset: 2px;
+  }
+`;
+
+/** The note's time; jumps the player there. */
+const TimeChip = styled.button<ThemedElementProps>`
+  padding: 1px ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.pill};
+  border: ${designTokens.borderWidth.thin} solid color-mix(in srgb, ${({ theme }) => getColors(theme).primary} 45%, transparent);
+  background: color-mix(in srgb, ${({ theme }) => getColors(theme).primary} 14%, transparent);
+  color: ${({ theme }) => getColors(theme).text};
+  font: inherit;
+  font-size: ${designTokens.fontSize.xs};
+  font-variant-numeric: tabular-nums;
+  cursor: pointer;
+
+  &:hover {
+    background: color-mix(in srgb, ${({ theme }) => getColors(theme).primary} 30%, transparent);
+  }
+  &:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+    outline-offset: 2px;
+  }
+`;
+
+const NoteHead = styled.div`
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: ${designTokens.spacing.sm};
 `;
 
 const Notes = styled.ol`
@@ -43,19 +134,21 @@ const Notes = styled.ol`
   padding: 0;
   display: flex;
   flex-direction: column;
-  gap: ${designTokens.spacing.md};
+  gap: ${designTokens.spacing.sm};
 `;
 
 const Note = styled.li<ThemedElementProps & { $active: boolean }>`
   display: grid;
   grid-template-columns: auto 1fr;
   gap: ${designTokens.spacing.md};
-  padding: ${designTokens.spacing.md};
-  border-left: ${designTokens.borderWidth.strong} solid
-    ${({ theme, $active }) => ($active ? getColors(theme).accent : "transparent")};
-  background: ${({ theme, $active }) => ($active ? getColors(theme).surfaceMuted : "transparent")};
-  transition: background ${designTokens.duration.fast}
-    ${designTokens.easing.standard};
+  padding: ${designTokens.spacing.md} ${designTokens.spacing.lg};
+  border-radius: ${designTokens.radius.md};
+  border: ${designTokens.borderWidth.thin} solid
+    ${({ theme, $active }) => ($active ? `color-mix(in srgb, ${getColors(theme).primary} 55%, transparent)` : getColors(theme).border)};
+  background: ${({ theme, $active }) =>
+    $active ? `color-mix(in srgb, ${getColors(theme).primary} 6%, ${getColors(theme).surface})` : getColors(theme).surface};
+  transition: background ${designTokens.duration.fast} ${designTokens.easing.standard},
+    border-color ${designTokens.duration.fast} ${designTokens.easing.standard};
 `;
 
 const NoteBody = styled.div`
@@ -64,21 +157,22 @@ const NoteBody = styled.div`
 
   p {
     margin: ${designTokens.spacing.xs} 0 0;
+    line-height: ${designTokens.lineHeight.normal};
   }
 `;
 
 const NoteActions = styled.div`
   display: flex;
-  gap: ${designTokens.spacing.md};
+  gap: ${designTokens.spacing.lg};
   margin-top: ${designTokens.spacing.xs};
-  font-size: ${designTokens.fontSize.sm};
 `;
 
 const Reply = styled.div<ThemedElementProps>`
   margin-top: ${designTokens.spacing.sm};
-  padding-left: ${designTokens.spacing.md};
-  border-left: ${designTokens.borderWidth.thin} solid
-    ${({ theme }) => getColors(theme).border};
+  padding: ${designTokens.spacing.sm} ${designTokens.spacing.md};
+  border-radius: ${designTokens.radius.sm};
+  border-left: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).border};
+  background: ${({ theme }) => getColors(theme).backgroundAccent};
 `;
 
 /** Timed notes with replies, edits and deletes. Used by mix review (per version) and multitrack sessions. */
@@ -199,12 +293,12 @@ const NoteFeed: React.FC<{
         }}
       />
       <ComposerActions>
-        <LinkButton theme={theme} type="button" onClick={onCancel}>
+        <GhostButton theme={theme} type="button" onClick={onCancel}>
           Cancel
-        </LinkButton>
-        <LinkButton theme={theme} type="submit" disabled={posting || !value.trim()}>
+        </GhostButton>
+        <PrimaryButton theme={theme} $solid type="submit" disabled={posting || !value.trim()}>
           {posting ? "Saving…" : label}
-        </LinkButton>
+        </PrimaryButton>
       </ComposerActions>
     </Composer>
   );
@@ -226,7 +320,7 @@ const NoteFeed: React.FC<{
         {c.content !== null && (mine(c) || staff) ? (
           <NoteActions>
             {mine(c) ? (
-              <LinkButton
+              <GhostButton
                 theme={theme}
                 type="button"
                 onClick={() => {
@@ -235,11 +329,11 @@ const NoteFeed: React.FC<{
                 }}
               >
                 Edit
-              </LinkButton>
+              </GhostButton>
             ) : null}
-            <LinkButton theme={theme} type="button" disabled={posting} onClick={() => remove(c, isThread)}>
+            <GhostButton theme={theme} type="button" disabled={posting} onClick={() => remove(c, isThread)}>
               Delete
-            </LinkButton>
+            </GhostButton>
           </NoteActions>
         ) : null}
       </>
@@ -253,9 +347,9 @@ const NoteFeed: React.FC<{
         noteAt === null ? (
           <NoteBar>
             {hint ? <Muted theme={theme}>{hint}</Muted> : <span />}
-            <LinkButton theme={theme} type="button" onClick={startNote}>
+            <PrimaryButton theme={theme} type="button" onClick={startNote}>
               + Note at {formatTime(currentMs / 1000)}
-            </LinkButton>
+            </PrimaryButton>
           </NoteBar>
         ) : (
           <Composer onSubmit={postNote}>
@@ -274,12 +368,12 @@ const NoteFeed: React.FC<{
               placeholder="What should change here?"
             />
             <ComposerActions>
-              <LinkButton theme={theme} type="button" onClick={() => setNoteAt(null)}>
+              <GhostButton theme={theme} type="button" onClick={() => setNoteAt(null)}>
                 Cancel
-              </LinkButton>
-              <LinkButton theme={theme} type="submit" disabled={posting || !draft.trim()}>
+              </GhostButton>
+              <PrimaryButton theme={theme} $solid type="submit" disabled={posting || !draft.trim()}>
                 {posting ? "Posting…" : "Post note"}
-              </LinkButton>
+              </PrimaryButton>
             </ComposerActions>
           </Composer>
         )
@@ -299,10 +393,12 @@ const NoteFeed: React.FC<{
             >
               <Avatar theme={theme} name={t.author?.name ?? "?"} image={t.author?.image ?? null} />
               <NoteBody>
-                <LinkButton theme={theme} type="button" onClick={() => onFocus(t)}>
-                  {formatTime(t.timestampMs! / 1000)}
-                </LinkButton>{" "}
-                <strong>{t.author?.name ?? "Someone"}</strong>
+                <NoteHead>
+                  <strong>{t.author?.name ?? "Someone"}</strong>
+                  <TimeChip theme={theme} type="button" onClick={() => onFocus(t)} aria-label={`Jump to ${formatTime(t.timestampMs! / 1000)}`}>
+                    {formatTime(t.timestampMs! / 1000)}
+                  </TimeChip>
+                </NoteHead>
                 {commentBody(t, true)}
                 {t.replies.map((r) => (
                   <Reply key={r.id} theme={theme}>
@@ -316,7 +412,7 @@ const NoteFeed: React.FC<{
                   </Reply>
                 ) : (
                   <NoteActions>
-                    <LinkButton
+                    <GhostButton
                       theme={theme}
                       type="button"
                       onClick={() => {
@@ -325,7 +421,7 @@ const NoteFeed: React.FC<{
                       }}
                     >
                       {t.replies.length ? `Reply · ${t.replies.length} ${t.replies.length === 1 ? "reply" : "replies"}` : "Reply"}
-                    </LinkButton>
+                    </GhostButton>
                   </NoteActions>
                 )}
               </NoteBody>
