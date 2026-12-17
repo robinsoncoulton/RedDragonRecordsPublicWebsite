@@ -1,6 +1,6 @@
 import React from "react";
 import { Link } from "react-router-dom";
-import styled from "styled-components";
+import styled, { keyframes } from "styled-components";
 import { getColors } from "../../../Styles/colors";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { designTokens } from "../../../DesignSystem";
@@ -37,6 +37,120 @@ const NoteChip = styled(ActionButton)`
   padding: 0 ${designTokens.spacing.sm};
   font-size: ${designTokens.fontSize.xs};
 `;
+
+/** "Select all" and "Download selected" above the songs. */
+const SelectBar = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: ${designTokens.spacing.sm} ${designTokens.spacing.md};
+  margin-bottom: ${designTokens.spacing.md};
+
+  label {
+    display: inline-flex;
+    align-items: center;
+    cursor: pointer;
+  }
+`;
+
+const pop = keyframes`
+  0% { transform: scale(1); }
+  40% { transform: scale(0.82); }
+  75% { transform: scale(1.12); }
+  100% { transform: scale(1); }
+`;
+
+/**
+ * The portal's checkbox: outlined in brand red like ActionButton. Ticking it squeezes and pops,
+ * the red fills out from the centre and the tick draws itself; unticking runs it back.
+ * The real input sits on top (invisible) so clicks, keys and screen readers all work natively.
+ */
+const CheckBox = styled.span<ThemedElementProps>`
+  position: relative;
+  display: inline-grid;
+  place-items: center;
+  flex: none;
+  width: 1.15rem;
+  height: 1.15rem;
+  margin-right: ${designTokens.spacing.sm};
+  border-radius: ${designTokens.radius.sm};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).primary};
+  vertical-align: middle;
+  transition: box-shadow ${designTokens.duration.normal} ${designTokens.easing.out};
+
+  /* The red fill, grown from the centre with a little overshoot. */
+  &::before {
+    content: "";
+    position: absolute;
+    inset: 0;
+    background: ${({ theme }) => getColors(theme).primary};
+    transform: scale(0);
+    border-radius: 1px;
+    transition: transform ${designTokens.duration.normal} cubic-bezier(0.34, 1.56, 0.64, 1);
+  }
+  input {
+    position: absolute;
+    inset: -0.35rem;
+    z-index: 2;
+    margin: 0;
+    opacity: 0;
+    cursor: pointer;
+  }
+  svg {
+    position: relative;
+    z-index: 1;
+    width: 80%;
+    height: 80%;
+    fill: none;
+    stroke: ${({ theme }) => getColors(theme).white};
+    stroke-width: 3;
+    stroke-linecap: round;
+    stroke-linejoin: round;
+    stroke-dasharray: 24;
+    stroke-dashoffset: 24;
+    transition: stroke-dashoffset ${designTokens.duration.fast} ${designTokens.easing.in};
+  }
+
+  &:hover {
+    box-shadow: 0 0 0 4px ${({ theme }) => getColors(theme).primary}26;
+  }
+  &:has(input:checked) {
+    animation: ${pop} ${designTokens.duration.slow} ${designTokens.easing.out};
+  }
+  &:has(input:checked)::before {
+    transform: scale(1);
+  }
+  &:has(input:checked) svg {
+    stroke-dashoffset: 0;
+    transition: stroke-dashoffset ${designTokens.duration.normal} ${designTokens.easing.out} 90ms;
+  }
+  &:has(input:focus-visible) {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+    outline-offset: 2px;
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    &,
+    &::before,
+    & svg {
+      animation: none !important;
+      transition: none !important;
+    }
+  }
+`;
+
+const Check: React.FC<React.InputHTMLAttributes<HTMLInputElement>> = (props) => {
+  const { theme } = useTheme();
+  return (
+    <CheckBox theme={theme}>
+      <input type="checkbox" {...props} />
+      <svg viewBox="0 0 24 24" aria-hidden="true">
+        <polyline points="5 12.5 10 17 19 7" />
+      </svg>
+    </CheckBox>
+  );
+};
 
 const ChipRow = styled.div`
   display: flex;
@@ -179,6 +293,40 @@ export const SessionsBySong: React.FC<{
       setDownloading(null);
     }
   };
+  // Songs ticked for "Download selected"; each brings every recording of that song.
+  const [selected, setSelected] = React.useState<Set<string>>(new Set());
+  const [bulk, setBulk] = React.useState<string | null>(null);
+  const [bulkMessage, setBulkMessage] = React.useState<string | null>(null);
+  const toggle = (song: string) =>
+    setSelected((cur) => {
+      const next = new Set(cur);
+      if (!next.delete(song)) next.add(song);
+      return next;
+    });
+  // Each ZIP loads in its own hidden iframe: gigabytes can't go through memory, and following several
+  // attachment links from this page would cancel all but the last. Browsers may ask once to allow it.
+  const downloadSelected = async (picked: MultitrackSession[]) => {
+    setBulkMessage(null);
+    const failed: string[] = [];
+    let started = 0;
+    for (const [i, s] of Array.from(picked.entries())) {
+      setBulk(`Preparing ${i + 1} of ${picked.length}…`);
+      try {
+        const frame = document.createElement("iframe");
+        frame.style.display = "none";
+        frame.src = await sessions.archiveUrl(s.id);
+        document.body.appendChild(frame);
+        setTimeout(() => frame.remove(), 60_000);
+        started++;
+      } catch (err) {
+        failed.push(`${s.title}, ${sessionDate(s)} (${(err as Error).message})`);
+      }
+    }
+    setBulk(null);
+    setBulkMessage(
+      `Started ${started} ${started === 1 ? "download" : "downloads"}.` + (failed.length ? ` Not included: ${failed.join("; ")}` : "")
+    );
+  };
   const q = query.toLowerCase();
   const list = all && (q ? all.filter((s) => [s.title, s.clientNotes ?? "", sessionDate(s)].some((t) => t.toLowerCase().includes(q))) : all);
   if (!list || list.length === 0)
@@ -205,8 +353,35 @@ export const SessionsBySong: React.FC<{
     }
   };
 
+  const picked = list.filter((s) => selected.has(s.title));
+  const allPicked = songs.every((song) => selected.has(song));
+
   return (
     <>
+      <SelectBar>
+        <label>
+          <Check
+            checked={allPicked}
+            onChange={() => setSelected(allPicked ? new Set() : new Set(songs))}
+          />
+          <Meta theme={theme}>Select all</Meta>
+        </label>
+        <ActionButton
+          theme={theme}
+          $solid
+          type="button"
+          icon="↓"
+          disabled={!picked.length || bulk !== null}
+          onClick={() => downloadSelected(picked)}
+        >
+          {bulk ?? `Download selected${picked.length ? ` (${picked.length})` : ""}`}
+        </ActionButton>
+      </SelectBar>
+      {bulkMessage ? (
+        <Meta theme={theme} as="p" role="status">
+          {bulkMessage}
+        </Meta>
+      ) : null}
       {songs.map((song, songIndex) => {
         const songSessions = list.filter((s) => s.title === song);
         return (
@@ -219,6 +394,8 @@ export const SessionsBySong: React.FC<{
               <>
                 <h3>
                   {chevron}
+                  {/* The checkbox is the click target, so ticking it doesn't open or close the song. */}
+                  <Check checked={selected.has(song)} onChange={() => toggle(song)} aria-label={`Select ${song}`} />
                   {song}
                 </h3>
                 <Meta theme={theme}>
