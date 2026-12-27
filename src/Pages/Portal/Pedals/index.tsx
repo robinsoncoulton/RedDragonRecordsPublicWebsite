@@ -14,6 +14,9 @@ import { BLOCKS, Block, addBlock } from "./blocks";
 import { Board, Hover, SURFACES, Surface } from "./Board";
 import { Guide } from "./Guide";
 import { checkCircuit } from "./check";
+import { Learn } from "./Learn";
+import { kitOf } from "./lesson";
+import { LESSONS } from "./lessons";
 import { jobOf } from "./jobs";
 import type { Layout } from "./layout";
 import { Menu } from "./Menu";
@@ -30,12 +33,13 @@ import { diTracks, loadDi, loadFile } from "./guitar";
 import { buildSteps } from "./steps";
 import { HEATS, HeatKind, heatOf, legend } from "./heat";
 import { buildNetlist, swapModel } from "./netlist";
-import { Circuit, KINDS, Kind, Part, nextId } from "./parts";
+import { Circuit, KINDS, Kind, Part, nextId, shoppingList } from "./parts";
 import { PedalPlayer, SAMPLE_RATE } from "./player";
 import { BLANK, PRESETS } from "./presets";
 import type { FromWorker } from "./render.worker";
 import { Quiet, control } from "./styles";
 
+const PLACES: [string, string] = ["Workshop", "Learn"];
 const VIEWS: [string, string] = ["Board", "Schematic"];
 const BOTH = "Side by side";
 /** Room for both views at a readable size; laptops switch between them. */
@@ -47,6 +51,15 @@ const HISTORY = 100;
 /** Reports kept for the readings' bounds: about a second's worth. */
 const REPORTS = 24;
 const NONE: FromWorker[] = [];
+// shortcut: remembered by this browser only; save it with the account once lessons are done on more than one computer.
+const DONE = "pedal-lessons";
+const loadDone = (): string[] => {
+  try {
+    return JSON.parse(localStorage.getItem(DONE) ?? "[]");
+  } catch {
+    return [];
+  }
+};
 
 /** Shorter than the library's names, so the row of them stays short. */
 const SHORT: Partial<Record<Kind, string>> = { POT: "Pot", Q: "Transistor", OPTO: "Opto", IN: "In", OUT: "Out" };
@@ -200,7 +213,7 @@ const LayoutBar = styled.div`
 const Pedals: React.FC = () => {
   const { theme } = useTheme();
   const [saved, setSaved] = React.useState<SavedPedal[]>([]);
-  /** "preset:<name>", "saved:<id>" or "new". */
+  /** "preset:<name>", "saved:<id>", "learn:<lesson>" or "new". */
   const [source, setSource] = React.useState(`preset:${PRESETS[0].name}`);
   const [circuit, setCircuit] = React.useState<Circuit>(PRESETS[0]);
   const [opened, setOpened] = React.useState<Circuit>(PRESETS[0]);
@@ -219,6 +232,13 @@ const Pedals: React.FC = () => {
   /** Where in the signal a new block goes. */
   const [blockAt, setBlockAt] = React.useState<"start" | "end">("end");
   const [tool, setTool] = React.useState<Kind | null>(null);
+  /** The piece of a lesson's kit being placed, if that's where the tool came from. */
+  const [piece, setPiece] = React.useState<Part | null>(null);
+  const take = (kind: Kind, from: Part | null = null) => {
+    const same = tool === kind && piece?.id === from?.id;
+    setTool(same ? null : kind);
+    setPiece(same ? null : from);
+  };
   const [selected, setSelected] = React.useState<string | null>(null);
   const [hover, setHover] = React.useState<Hover>(null);
   const [pointer, setPointer] = React.useState({ x: 0, y: 0 });
@@ -242,7 +262,17 @@ const Pedals: React.FC = () => {
   const [guitarReady, setGuitarReady] = React.useState(false);
 
   const savedId = source.startsWith("saved:") ? source.slice(6) : null;
-  const unsaved = dirty || layouts.length > 0;
+  const lesson = source.startsWith("learn:") ? LESSONS.find((l) => l.id === source.slice(6)) : undefined;
+  // Exercises are there to be thrown away; a design of your own isn't.
+  const unsaved = (dirty && (!lesson || lesson.open)) || layouts.length > 0;
+  const kit = React.useMemo(() => (lesson ? kitOf(lesson) : []), [lesson]);
+  const [done, setDone] = React.useState(loadDone);
+  const finish = React.useCallback((id: string) => setDone((ids) => (ids.includes(id) ? ids : [...ids, id])), []);
+  React.useEffect(() => {
+    try {
+      localStorage.setItem(DONE, JSON.stringify(done));
+    } catch {}
+  }, [done]);
   const fail = React.useCallback((e: Error) => setError(e.message), []);
   const netlist = React.useMemo(() => buildNetlist(circuit), [circuit]);
   const find = React.useCallback(
@@ -394,11 +424,12 @@ const Pedals: React.FC = () => {
   const place = (kind: Kind, at: string[]) => {
     lastKnob.current = null;
     const { value, model } = KINDS[kind];
-    const id = nextId(circuit.parts, kind);
-    edit([...circuit.parts, { id, kind, at, ...(value !== undefined && { value }), ...(model && { model }), ...(kind === "POT" && { pos: 0.5 }) }]);
+    // shortcut: a block's parts may take the names of pieces still in the kit, which then count as used; name them apart if that gets in the way.
+    const id = piece?.id ?? nextId([...circuit.parts, ...kit], kind);
+    edit([...circuit.parts, piece ? { ...piece, at } : { id, kind, at, ...(value !== undefined && { value }), ...(model && { model }), ...(kind === "POT" && { pos: 0.5 }) }]);
     setSelected(id);
     // Wires usually come in runs; other parts one at a time.
-    if (kind !== "WIRE") setTool(null);
+    if (kind !== "WIRE") take(kind, piece);
   };
   const insert = (block: Block) => {
     const result = addBlock(circuit, block, blockAt);
@@ -514,8 +545,18 @@ const Pedals: React.FC = () => {
   const open = (key: string) => {
     if (unsaved && !window.confirm("Leave this pedal without saving your changes?")) return;
     const [type, id] = key.split(":");
-    const next = type === "preset" ? PRESETS.find((p) => p.name === id) : type === "saved" ? saved.find((s) => s.id === id) : BLANK;
+    const task = type === "learn" && LESSONS.find((l) => l.id === id);
+    const next = task ? { name: task.title, parts: task.parts } : type === "preset" ? PRESETS.find((p) => p.name === id) : type === "saved" ? saved.find((s) => s.id === id) : BLANK;
     if (next) show(key, { name: next.name, parts: next.parts });
+  };
+
+  /** The pedal to come back to from the lessons. */
+  const bench = React.useRef(source);
+  const goTo = (place: string) => {
+    if (place === PLACES[0]) return lesson && open(bench.current);
+    if (lesson) return;
+    bench.current = source;
+    open(`learn:${(LESSONS.find((l) => !done.includes(l.id)) ?? LESSONS[0]).id}`);
   };
 
   const save = async (asNew: boolean, parts = circuit.parts) => {
@@ -590,7 +631,8 @@ const Pedals: React.FC = () => {
       <Shell theme={theme} $wide style={{ maxWidth: view === BOTH ? "none" : "1700px", paddingTop: designTokens.spacing.xs }}>
         <Row theme={theme}>
           <h1>Pedals</h1>
-          <select aria-label="Pedal" value={source} onChange={(e) => open(e.target.value)}>
+          <Selector theme={theme} options={PLACES} selectedOption={PLACES[lesson ? 1 : 0]} onSelect={goTo} />
+          {!lesson && <select aria-label="Pedal" value={source} onChange={(e) => open(e.target.value)}>
             {EXAMPLES}
             {saved.length > 0 && (
               <optgroup label="Saved">
@@ -600,7 +642,7 @@ const Pedals: React.FC = () => {
               </optgroup>
             )}
             <option value="new">Empty board</option>
-          </select>
+          </select>}
           {savedId ? (
             <>
               <Quiet theme={theme} type="button" disabled={busy || !dirty} onClick={() => save(false)}>{dirty ? "Save" : "Saved"}</Quiet>
@@ -684,7 +726,24 @@ const Pedals: React.FC = () => {
         {error ? <FormStatus theme={theme} $tone="error" role="alert">{error}</FormStatus> : null}
         {warning ? <FormStatus theme={theme} $tone="error" role="status">{warning}</FormStatus> : null}
 
-        <Pedalboard parts={circuit.parts} saved={saved} find={find} onChange={change} />
+        {lesson ? (
+          <Learn
+            key={lesson.id}
+            lesson={lesson}
+            netlist={netlist}
+            problems={problems}
+            done={done}
+            onDone={finish}
+            onOpen={(id) => open(`learn:${id}`)}
+            onPut={(parts) => {
+              lastKnob.current = null;
+              setSelected(null);
+              edit(parts);
+            }}
+          />
+        ) : (
+          <Pedalboard parts={circuit.parts} saved={saved} find={find} onChange={change} />
+        )}
         {at !== null && <Guide steps={steps} at={at} onStep={setStep} onClose={() => setStep(null)} />}
 
         <Bench>
@@ -721,15 +780,26 @@ const Pedals: React.FC = () => {
                 <input type="range" min={0.6} max={3} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
               </label>
             </Row>
-            {view !== VIEWS[1] && (
+            {view !== VIEWS[1] && !lesson?.options && (
               <Palette theme={theme} role="group" aria-label="Add a part">
-                <span>Add</span>
-                {PALETTE.map((kind) => (
-                  <Quiet key={kind} theme={theme} type="button" aria-pressed={tool === kind} title={KINDS[kind].about} onClick={() => setTool(tool === kind ? null : kind)}>
+                {kit.length > 0 && <span>Your parts</span>}
+                {shoppingList({ name: "", parts: kit }).map((line) => {
+                  const spare = line.parts.filter((p) => !circuit.parts.some((o) => o.id === p.id));
+                  const [{ id, kind }] = line.parts;
+                  const name = lesson?.find && id in lesson.find ? `${line.part}, value for you to find` : `${line.value} ${(SHORT[kind] ?? line.part).toLowerCase()}`;
+                  return (
+                    <Quiet key={id} theme={theme} type="button" disabled={!spare.length} aria-pressed={!!piece && spare.includes(piece)} title={KINDS[kind].about} onClick={() => take(kind, spare[0])}>
+                      {`${name}${spare.length > 1 ? ` × ${spare.length}` : spare.length ? "" : " ✓"}`}
+                    </Quiet>
+                  );
+                })}
+                <span>{lesson?.open ? "Or anything else" : "Add"}</span>
+                {(lesson && !lesson.open ? PALETTE.slice(0, 1) : PALETTE).map((kind) => (
+                  <Quiet key={kind} theme={theme} type="button" aria-pressed={tool === kind && !piece} title={KINDS[kind].about} onClick={() => take(kind)}>
                     {SHORT[kind] ?? KINDS[kind].label}
                   </Quiet>
                 ))}
-                <Menu label="Block">
+                {(!lesson || lesson.open) && <Menu label="Block">
                   <label>
                     Goes in
                     <select value={blockAt} onChange={(e) => setBlockAt(e.target.value as "start" | "end")}>
@@ -745,7 +815,7 @@ const Pedals: React.FC = () => {
                       </li>
                     ))}
                   </Blocks>
-                </Menu>
+                </Menu>}
                 <Quiet theme={theme} type="button" disabled={tidying || !circuit.parts.some((p) => KINDS[p.kind].shape !== "leads" || p.kind === "R" || p.kind === "C")} title="Moves the parts and rewires them with as few wires as it can. The circuit stays the same." onClick={tidyBoard}>
                   {tidying ? "Tidying…" : "Tidy board"}
                 </Quiet>
@@ -759,7 +829,7 @@ const Pedals: React.FC = () => {
                   : `${KINDS[tool].label}: click the hole for its first leg. Esc to stop.`
                 : view === VIEWS[1]
                 ? "Drag parts and vertical lines to tidy up, or nudge the selected part with the arrow keys."
-                : `Click a part to change it, drag to move it, point at anything to measure it.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}`}
+                : `Click a part to change it, drag its middle to move it or an end to move just that end, point at anything to measure it. Click again to reach a part underneath.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}`}
             </Meta>
             <Views ref={views}>
               {view !== VIEWS[1] && (

@@ -210,6 +210,9 @@ const stock = (i: number) => Number(`${E12[((i % 12) + 12) % 12]}e${Math.floor(i
 /** 0 for a stock value; otherwise whether the nearest one is above (1) or below (−1). */
 const offStock = (value: number) => (Math.abs(stock(nearest(value)) / value - 1) < 1e-3 ? 0 : Math.sign(stock(nearest(value)) - value));
 
+/** The one to buy when a sum gives you something in between. */
+export const nearestStock = (value: number) => stock(nearest(value));
+
 /** `steps` stock values up or down from `value`, which need not be one itself. */
 export function stockValue(value: number, steps: number): number {
   if (steps === 0) return value;

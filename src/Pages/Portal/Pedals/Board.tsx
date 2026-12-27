@@ -5,6 +5,7 @@ import { COLUMNS, Netlist, ROW_Y, footprint, isFree, joints, parseHole, plusRail
 import { resistorBands } from "./colourCode";
 import { Heat, shade } from "./heat";
 import { Circuit, KINDS, Kind, Part, formatValue, isJack } from "./parts";
+import { Nudge, nudges } from "./stack";
 
 /** What the pointer is over: a part, or everything connected together at one voltage. */
 /** Building step by step: what is on the board so far, including the part being added now. */
@@ -64,8 +65,16 @@ const Label: React.FC<{ x: number; y: number; children: React.ReactNode; fill?: 
   </text>
 );
 
+/** Where a two-lead part's body sits, and which way its leads run. */
+const middle = (part: Part, { along, aside }: Nudge = { along: 0, aside: 0 }) => {
+  const [a, b] = part.at.map(holeAt);
+  const length = Math.hypot(b.x - a.x, b.y - a.y) || 1;
+  const [ux, uy] = [(b.x - a.x) / length, (b.y - a.y) / length];
+  return { x: (a.x + b.x) / 2 + (ux * along - uy * aside) * P, y: (a.y + b.y) / 2 + (uy * along + ux * aside) * P, ux, uy };
+};
+
 /** Two-lead parts, drawn lying between their holes. */
-const Leaded: React.FC<{ part: Part; colour: string }> = ({ part, colour }) => {
+const Leaded: React.FC<{ part: Part; colour: string; nudge?: Nudge }> = ({ part, colour, nudge }) => {
   const [a, b] = part.at.map(holeAt);
   const length = Math.hypot(b.x - a.x, b.y - a.y);
   if (part.kind === "WIRE") {
@@ -139,10 +148,12 @@ const Leaded: React.FC<{ part: Part; colour: string }> = ({ part, colour }) => {
       </>
     );
   }
+  const m = middle(part, nudge);
+  const end = Math.min(9, length / 2);
   return (
     <>
-      <line x1={a.x} y1={a.y} x2={b.x} y2={b.y} stroke="#9aa0a6" strokeWidth={1.6} />
-      <g transform={`translate(${(a.x + b.x) / 2} ${(a.y + b.y) / 2}) rotate(${angle})`}>
+      <path data-leads d={`M${a.x} ${a.y}L${m.x - m.ux * end} ${m.y - m.uy * end}L${m.x + m.ux * end} ${m.y + m.uy * end}L${b.x} ${b.y}`} stroke="#9aa0a6" strokeWidth={1.6} strokeLinejoin="round" fill="none" />
+      <g transform={`translate(${m.x} ${m.y}) rotate(${angle})`}>
         {body}
         {text && part.kind !== "R" && (
           <g transform={upsideDown ? "rotate(180)" : undefined}>
@@ -261,12 +272,12 @@ const OffBoard: React.FC<{ part: Part; slot: number }> = ({ part, slot }) => {
 };
 
 /** Glow behind a part, for the heatmap and the selected part, edged so neighbours stay apart. */
-const Halo: React.FC<{ part: Part; slot: number; colour: string }> = ({ part, slot, colour }) => {
+const Halo: React.FC<{ part: Part; slot: number; colour: string; nudge?: Nudge }> = ({ part, slot, colour, nudge }) => {
   if (isOffBoard(part)) return <rect x={(onRight(part) ? BOARD_W + 72 : -72) - 36} y={offBoardY(part, slot) - 22} width={72} height={44} rx={10} fill={colour} />;
   const legs = part.at.map(holeAt);
   if (KINDS[part.kind].shape === "leads") {
-    const d = `M${legs.map((l) => `${l.x} ${l.y}`).join("L")}`;
-    return <><path d={d} stroke={EDGE} strokeWidth={19.5} strokeLinecap="round" /><path d={d} stroke={colour} strokeWidth={18} strokeLinecap="round" /></>;
+    const d = `M${[legs[0], middle(part, nudge), legs[1]].map((l) => `${l.x} ${l.y}`).join("L")}`;
+    return <><path d={d} stroke={EDGE} strokeWidth={19.5} strokeLinecap="round" strokeLinejoin="round" fill="none" /><path d={d} stroke={colour} strokeWidth={18} strokeLinecap="round" strokeLinejoin="round" fill="none" /></>;
   }
   const c = centre(legs);
   if (part.kind === "POT") return <circle cx={c.x} cy={c.y + (parseHole(part.at[0])!.row <= "e" ? -1 : 1) * P * 1.3} r={P * 1.75} fill={colour} stroke={EDGE} strokeWidth={0.8} />;
@@ -274,11 +285,11 @@ const Halo: React.FC<{ part: Part; slot: number; colour: string }> = ({ part, sl
   return <rect x={c.x - (w * P) / 2} y={c.y - (h * P) / 2} width={w * P} height={h * P} rx={8} fill={colour} stroke={EDGE} strokeWidth={0.8} />;
 };
 
-const PartView: React.FC<{ part: Part; slot: number; wire: string }> = ({ part, slot, wire }) =>
+const PartView: React.FC<{ part: Part; slot: number; wire: string; nudge?: Nudge }> = ({ part, slot, wire, nudge }) =>
   isOffBoard(part) ? (
     <OffBoard part={part} slot={slot} />
   ) : KINDS[part.kind].shape === "leads" ? (
-    <Leaded part={part} colour={wire} />
+    <Leaded part={part} colour={wire} nudge={nudge} />
   ) : (
     <Rigid part={part} />
   );
@@ -286,8 +297,8 @@ const PartView: React.FC<{ part: Part; slot: number; wire: string }> = ({ part, 
 const isOffBoard = (p: Part) => p.kind === "BAT" || isJack(p.kind);
 /** Signals leave on the right and arrive on the left. */
 const onRight = (p: Part) => p.kind === "OUT" || p.kind === "SEND";
-/** Flat things first, so bulky parts sit on top of wires. */
-const layer = (p: Part) => (isOffBoard(p) ? 0 : p.kind === "WIRE" ? 1 : p.kind === "U" || KINDS[p.kind].shape === "row" ? 3 : 2);
+/** Chips at the bottom, then the other parts that can't move aside, then wires, with the small parts on top. */
+const layer = (p: Part) => (isOffBoard(p) ? 0 : KINDS[p.kind].shape === "dip" ? 1 : KINDS[p.kind].shape === "row" ? 2 : p.kind === "WIRE" ? 3 : 4);
 
 export const Board: React.FC<{
   circuit: Circuit;
@@ -336,6 +347,15 @@ export const Board: React.FC<{
     return nearestHole({ x: flipped ? BOARD_W - x : x, y: e.clientY * m.d + m.f });
   };
   const partUnder = (e: React.PointerEvent) => (e.target as Element).closest("[data-part]")?.getAttribute("data-part") ?? null;
+  /** Every part at the pointer, topmost first, but a part's body before another's thin leads across it. */
+  const stackUnder = (e: React.PointerEvent) =>
+    document
+      .elementsFromPoint(e.clientX, e.clientY)
+      .sort((a, b) => Number(a.hasAttribute("data-leads")) - Number(b.hasAttribute("data-leads")))
+      .map((el) => el.closest("[data-part]")?.getAttribute("data-part"))
+      .filter((id, i, all): id is string => !!id && all.indexOf(id) === i);
+  /** The part below the selected one, to select if this turns out to be a click and not a drag. */
+  const below = React.useRef<{ id: string; x: number; y: number } | null>(null);
 
   /** Where the part being placed would go with the pointer at `hole`. */
   const landing = (hole: string | null): string[] | null => {
@@ -356,15 +376,21 @@ export const Board: React.FC<{
       return onPlace(tool, holes);
     }
     const lead = (e.target as Element).getAttribute("data-lead");
-    const id = lead !== null ? selected : partUnder(e);
+    const stack = lead !== null ? [] : stackUnder(e);
+    // The selected part keeps hold when something covers it, so it can be dragged from there.
+    const again = !!selected && stack.includes(selected);
+    const id = lead !== null || again ? selected : stack[0] ?? null;
+    below.current = again && stack.length > 1 ? { id: stack[(stack.indexOf(selected!) + 1) % stack.length], x: e.clientX, y: e.clientY } : null;
     onSelect(id);
     const part = circuit.parts.find((p) => p.id === id);
     if (!part || (isOffBoard(part) && lead === null)) return;
-    const from = lead !== null ? part.at[Number(lead)] : hole;
+    // An end moves on its own whether or not the part was selected, so that dragging it there and back changes nothing.
+    const end = lead !== null ? Number(lead) : part.at.indexOf(hole ?? "");
+    const from = lead !== null ? part.at[end] : hole;
     if (!from) return;
     svg.current!.setPointerCapture(e.pointerId);
-    const single = lead !== null && KINDS[part.kind].shape === "leads";
-    setDrag({ id: part.id, lead: single ? Number(lead) : null, from, holes: null });
+    const single = end >= 0 && KINDS[part.kind].shape === "leads";
+    setDrag({ id: part.id, lead: single ? end : null, from, holes: null });
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
@@ -382,8 +408,10 @@ export const Board: React.FC<{
     onHover(id ? { part: id } : net !== undefined ? { net } : null, { x: e.clientX, y: e.clientY });
   };
 
-  const onPointerUp = () => {
+  const onPointerUp = (e: React.PointerEvent) => {
     if (drag?.holes && ghostFits) onMove(drag.id, drag.holes);
+    else if (!drag?.holes && below.current && Math.hypot(e.clientX - below.current.x, e.clientY - below.current.y) < 4) onSelect(below.current.id);
+    below.current = null;
     setDrag(null);
   };
 
@@ -392,6 +420,7 @@ export const Board: React.FC<{
   const hotNet = hover && "net" in hover ? hover.net : null;
   const selectedPart = circuit.parts.find((p) => p.id === selected);
   const parts = [...circuit.parts].sort((a, b) => layer(a) - layer(b));
+  const nudge = React.useMemo(() => nudges(circuit.parts), [circuit.parts]);
   const here = (p: Part) => !progress || progress.placed.has(p.id);
   /** Wires go with the section when they join its parts to something, other than power. */
   const inside = new Set(only ? netlist.parts.filter((p) => only.has(p.id)).flatMap((p) => p.nets).filter((n) => n !== 0 && !plus.includes(n)) : []);
@@ -483,10 +512,10 @@ export const Board: React.FC<{
           );
         })}
       {!flipped && holes}
-      {heat?.parts && parts.filter((p) => heat.parts![p.id] !== undefined && here(p)).map((p) => <Halo key={p.id} part={p} slot={slots[p.id]} colour={shade(heat.parts![p.id])} />)}
+      {heat?.parts && parts.filter((p) => heat.parts![p.id] !== undefined && here(p)).map((p) => <Halo key={p.id} part={p} slot={slots[p.id]} colour={shade(heat.parts![p.id])} nudge={nudge[p.id]} />)}
       {selectedPart && !drag && (
         <g opacity={0.65} style={{ pointerEvents: "none" }}>
-          <Halo part={selectedPart} slot={slots[selectedPart.id]} colour={colors.primary} />
+          <Halo part={selectedPart} slot={slots[selectedPart.id]} colour={colors.primary} nudge={nudge[selectedPart.id]} />
         </g>
       )}
       {parts.map((p) => {
@@ -502,7 +531,7 @@ export const Board: React.FC<{
             style={{ cursor: tool ? "crosshair" : "grab", filter: lit ? `drop-shadow(0 0 2.5px ${colors.primary}) drop-shadow(0 0 1px ${colors.primary})` : undefined, pointerEvents: tool ? "none" : undefined }}
           >
             <g opacity={heat && p.kind !== "WIRE" ? 0.6 : 1} style={{ filter: heat && p.kind !== "WIRE" ? "grayscale(1)" : undefined }}>
-              <PartView part={p} slot={slot} wire={wire} />
+              <PartView part={p} slot={slot} wire={wire} nudge={nudge[p.id]} />
             </g>
           </g>
         );

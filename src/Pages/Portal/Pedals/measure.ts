@@ -22,6 +22,8 @@ export interface Point extends Tone {
   im: number;
   /** How big the harmonics it adds are next to the note, 0–1. Null where the third, clipping's biggest, is too high to hear. */
   added: number | null;
+  /** The same for the 2nd and 4th alone, which come from clipping the two halves of the wave differently. */
+  even: number | null;
 }
 
 export const decibels = ({ re, im }: Pick<Point, "re" | "im">) => 20 * Math.log10(Math.max(1e-9, Math.hypot(re, im)));
@@ -64,7 +66,9 @@ export function measureTones(netlist: Netlist, tones: Tone[]): Point[] {
     const [c, d] = pick(straight.process(input, (x) => x), n, cycles);
     const size = c * c + d * d;
     const harmonics = [2, 3, 4, 5].filter((k) => k * hz <= TOP).map((k) => Math.hypot(...pick(out, n, cycles * k)));
-    return { hz, volts, re: (a * c + b * d) / size, im: (b * c - a * d) / size, added: harmonics.length > 1 ? Math.hypot(...harmonics) / Math.max(1e-12, Math.hypot(a, b)) : null };
+    const note = Math.max(1e-12, Math.hypot(a, b));
+    const heard = harmonics.length > 1;
+    return { hz, volts, re: (a * c + b * d) / size, im: (b * c - a * d) / size, added: heard ? Math.hypot(...harmonics) / note : null, even: heard ? Math.hypot(harmonics[0], harmonics[2] ?? 0) / note : null };
   });
 }
 
