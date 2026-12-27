@@ -1,0 +1,76 @@
+// Bucket-brigade delay: a row of tiny capacitors that hands the signal along at each clock tick, so the clock's
+// speed sets the delay. Nothing here runs at the clock's own speed, which is far above what the simulator steps at.
+
+/** The parts that set a clock chip's speed, measured with its oscillator held still at its switching point. */
+export interface Timing {
+  /** Supply, volts. */
+  supply: number;
+  /** The capacitor on OX1, farads. */
+  farads: number;
+  /** What flows through OX1 to charge it, amps. */
+  amps: number;
+  /** OX2 is in use: a resistor from there charges the capacitor both ways. Otherwise something else drains it and it snaps back. */
+  bothWays: boolean;
+  /** How far the capacitor's far end jumps, volts. Only matters when it charges both ways. */
+  jump: number;
+  /** The voltage a diode refills it to at once, volts, before the slow charging starts. */
+  start: number;
+}
+
+/** Clock pulses a second. The chip halves its oscillator's speed to get two even phases. */
+// shortcut: ignores the chip's own few pF and its slowing near 1 MHz, so very short delays come out a little too short.
+export function clockRate({ supply, farads, amps, bothWays, jump, start }: Timing): number {
+  if (supply < 3 || farads <= 0 || amps < 1e-9) return 0;
+  // The oscillator switches at half the supply.
+  const volts = bothWays ? supply * Math.log(1 + (2 * Math.max(0.1, jump)) / supply) : Math.max(0.1, supply / 2 - start);
+  const period = (farads * volts) / amps;
+  return Math.min(1e6, 0.5 / period);
+}
+
+const SIZE = 1 << 14;
+/** 1024 stages, two per clock pulse. */
+export const PULSES = 512;
+
+export class Buckets {
+  private readonly volts = new Float32Array(SIZE);
+  /** The clock pulse each was stored at. */
+  private readonly when = new Float64Array(SIZE);
+  private pulse = 0;
+  private head = 0;
+  private tail = 0;
+
+  /** Every bucket holding the same voltage. */
+  fill(volts: number) {
+    this.volts.fill(volts);
+    this.when.fill(0);
+    this.head = this.tail = 0;
+    this.when[0] = this.pulse;
+  }
+
+  /** Stores `volts` and returns what went in 512 pulses ago. `pulses`: how many have passed since the last call. */
+  step(volts: number, pulses: number): number {
+    const { when } = this;
+    this.pulse += pulses;
+    this.head = (this.head + 1) % SIZE;
+    this.volts[this.head] = volts;
+    when[this.head] = this.pulse;
+    // A clock too slow for the memory loses its oldest buckets.
+    if (this.tail === this.head) this.tail = (this.tail + 1) % SIZE;
+    const due = this.pulse - PULSES;
+    let next = (this.tail + 1) % SIZE;
+    while (next !== this.head && when[next] <= due) {
+      this.tail = next;
+      next = (next + 1) % SIZE;
+    }
+    const gap = when[next] - when[this.tail];
+    const share = gap > 0 ? Math.min(1, Math.max(0, (due - when[this.tail]) / gap)) : 0;
+    return this.volts[this.tail] + share * (this.volts[next] - this.volts[this.tail]);
+  }
+}
+
+/** How a bucket squashes loud signals: the MN3207's data sheet gives 2.5% distortion at 0.36 V rms on 5 V, and more room on more. */
+export const squash = (volts: number, supply: number) => {
+  const middle = 0.56 * supply;
+  const room = Math.max(0.01, 0.19 * supply);
+  return middle + room * Math.tanh((volts - middle) / room);
+};

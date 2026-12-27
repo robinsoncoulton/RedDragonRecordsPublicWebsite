@@ -2,6 +2,7 @@
 // HttpOnly cookie set by the API, so every request uses `credentials: "include"`.
 
 import { clearAudioCache } from "../Components/BeforeAfterPlayer/audioCache";
+import type { Part } from "../Pages/Portal/Pedals/parts";
 import { forgetRemembered } from "./remembered";
 
 export const API_URL =
@@ -383,4 +384,22 @@ export const sessions = {
       throw new ApiError(403, "FORBIDDEN", DOWNLOAD_REASONS[archive.download.reason ?? ""] ?? "Download not available.");
     return (await api<{ data: { url: string } }>(`/files/${archive.id}/download`, {})).data.url;
   },
+};
+
+// --- Pedal circuits (admins only) ----------------------------------------
+
+export interface SavedPedal {
+  id: string;
+  name: string;
+  /** See Pages/Portal/Pedals/parts.ts. */
+  parts: Part[];
+}
+
+export const pedals = {
+  /** A–Z. */
+  list: async () => (await api<{ data: SavedPedal[] }>("/pedals")).data,
+  create: async (pedal: { name: string; parts: Part[] }) => (await api<{ data: SavedPedal }>("/pedals", pedal)).data,
+  update: async (id: string, pedal: { name: string; parts: Part[] }) =>
+    (await api<{ data: SavedPedal }>(`/pedals/${id}`, pedal, "PUT")).data,
+  delete: (id: string) => api<null>(`/pedals/${id}`, undefined, "DELETE"),
 };

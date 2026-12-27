@@ -1,7 +1,7 @@
 import styled from "styled-components";
 import { designTokens } from "../../DesignSystem";
 
-export const StyledPage = styled.div`
+export const StyledPage = styled.div<{ $wide?: boolean }>`
   width: 100%;
   position: relative;
   z-index: -1;
@@ -9,7 +9,7 @@ export const StyledPage = styled.div`
   display: flex;
   flex-direction: column;
   min-height: 100%;
-  max-width: ${designTokens.size.contentMax};
+  max-width: ${({ $wide }) => ($wide ? "none" : designTokens.size.contentMax)};
   margin: 0 auto ${designTokens.spacing["6xl"]};
   box-sizing: border-box;
   padding: ${designTokens.spacing.md};

@@ -30,14 +30,15 @@ export const useSession = () => React.useContext(SessionContext);
 export const isStaff = (user: AuthUser | null | undefined) =>
   user?.role === "admin" || user?.role === "staff";
 
-/** Portal pages: render only for a signed-in user (and only staff when `staff`), else redirect. */
-export const RequireSession: React.FC<{ children: React.ReactNode; staff?: boolean }> = ({
+/** Portal pages: render only for a signed-in user (and only staff when `staff`, only admins when `admin`), else redirect. */
+export const RequireSession: React.FC<{ children: React.ReactNode; staff?: boolean; admin?: boolean }> = ({
   children,
   staff,
+  admin,
 }) => {
   const { user } = useSession();
   if (user === null) return <Navigate to="/login" replace />;
-  if (user && staff && !isStaff(user)) return <Navigate to="/portal" replace />;
+  if (user && ((staff && !isStaff(user)) || (admin && user.role !== "admin"))) return <Navigate to="/portal" replace />;
   return user ? <>{children}</> : <Page />;
 };
 

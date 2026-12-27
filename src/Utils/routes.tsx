@@ -20,6 +20,7 @@ const Sessions = React.lazy(() => import("../Pages/Portal/Sessions"));
 const SessionDetail = React.lazy(() => import("../Pages/Portal/Sessions/SessionDetail"));
 const Invitation = React.lazy(() => import("../Pages/Invitation"));
 const MyFiles = React.lazy(() => import("../Pages/Portal/Files"));
+const Pedals = React.lazy(() => import("../Pages/Portal/Pedals"));
 
 /** /portal/sessions/:id (with any ?comment=) → /portal/multitracks/:id. */
 function OldSessionLink() {
@@ -32,6 +33,7 @@ export type MainNavItem = {
   path: string;
   matches: (pathname: string) => boolean;
   staffOnly?: boolean;
+  adminOnly?: boolean;
   /** Shown to clients only (staff have Clients in its place). */
   clientOnly?: boolean;
 };
@@ -89,6 +91,12 @@ export const portalNavItems: MainNavItem[] = [
     path: "/portal/stems",
     matches: (pathname) => pathname.startsWith("/portal/stems"),
   },
+  {
+    label: "Pedals",
+    path: "/portal/pedals",
+    matches: (pathname) => pathname.startsWith("/portal/pedals"),
+    adminOnly: true,
+  },
 ];
 
 export const isPortalPath = (pathname: string) => pathname.startsWith("/portal");
@@ -122,5 +130,6 @@ export const appRoutes: { path: string; element: React.ReactNode }[] = [
   { path: "/portal/stems", element: <RequireSession><Sessions stems /></RequireSession> },
   { path: "/portal/stems/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
   { path: "/portal/albums/:albumId", element: <RequireSession><AlbumPlayer /></RequireSession> },
+  { path: "/portal/pedals", element: <RequireSession admin><Pedals /></RequireSession> },
   { path: "/portal/profile", element: <RequireSession><Profile /></RequireSession> },
 ];

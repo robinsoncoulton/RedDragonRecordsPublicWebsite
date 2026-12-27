@@ -22,9 +22,10 @@ import TileRoof from "../TileRoof";
 
 interface LayoutProps {
   children?: React.ReactNode;
+  wide?: boolean;
 }
 
-const Layout: React.FC<LayoutProps> = ({ children }) => {
+const Layout: React.FC<LayoutProps> = ({ children, wide }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const roofColor = theme === Theme.DARK ? colors.roofTempleOrange : colors.roofTeal;
@@ -47,7 +48,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           />
         </TileRoofContainer>
       </TaiwanContainer>
-      <StyledPage>
+      <StyledPage $wide={wide}>
         <StyledPageTexture aria-hidden="true">
           <DeferredMount>
             <PaperTexture
@@ -91,7 +92,7 @@ const Layout: React.FC<LayoutProps> = ({ children }) => {
           />
         </DeferredMount>
       </FixedBottomWarp>
-      <FixedBottomFade aria-hidden="true" />
+      {!wide && <FixedBottomFade aria-hidden="true" />}
       <CookieBanner />
     </PosterFrame>
   );
