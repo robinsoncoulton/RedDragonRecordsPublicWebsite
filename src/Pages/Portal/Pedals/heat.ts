@@ -1,5 +1,6 @@
 // Heatmap: how much is happening where. White is nothing, blue is the most, red is the most below zero.
 
+import type { Part } from "./parts";
 import type { Measured } from "./Readout";
 
 export const HEATS = ["Off", "Volts", "Signal", "Current"] as const;
@@ -39,6 +40,16 @@ export function heatOf(kind: HeatKind, m: Measured, supply: number): Heat | null
     return { parts, scale: ["1 µA or less", "10 mA"] };
   }
   return null;
+}
+
+/** How brightly each LED shines, 0–1. Goes by the most current since the last report, as the averages take too long to follow a note. */
+export function glowOf(parts: Part[], m: Pick<Measured, "probes" | "currents">): Record<string, number> {
+  const glow: Record<string, number> = {};
+  parts.filter((p) => p.kind === "D" && p.model?.startsWith("LED")).forEach(({ id }) => {
+    const level = decades(m.currents[m.probes.findIndex((p) => p.partId === id)]?.hi ?? 0, 5e-6, 5e-3);
+    if (level > 0) glow[id] = level;
+  });
+  return glow;
 }
 
 export function shade(level: number): string {

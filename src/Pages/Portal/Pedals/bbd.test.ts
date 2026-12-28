@@ -1,8 +1,10 @@
-import { Buckets, PULSES, clockRate } from "./bbd";
+import { Buckets, clockRate, echoTime } from "./bbd";
+
+const PULSES = 512;
 
 it("delays by 512 clock pulses, whatever the clock's speed", () => {
   for (const pulses of [0.4, 1, 3.7]) {
-    const line = new Buckets();
+    const line = new Buckets(PULSES, 1 << 14);
     line.fill(0);
     const steps = Math.round(PULSES / pulses);
     const out = Array.from({ length: steps * 2 }, (_, i) => line.step(i, pulses));
@@ -12,7 +14,7 @@ it("delays by 512 clock pulses, whatever the clock's speed", () => {
 });
 
 it("raises the pitch while the clock speeds up", () => {
-  const line = new Buckets();
+  const line = new Buckets(PULSES, 1 << 14);
   line.fill(0);
   let last = 0;
   // A ramp going in comes out steeper by the clock's speed now ÷ its speed when that bucket was filled.
@@ -31,4 +33,8 @@ it("ticks at the speed its resistor and capacitor set", () => {
   expect(clockRate(timing) / (1 / (2.2 * 100e3 * 100e-12) / 2)).toBeCloseTo(1, 1);
   expect(clockRate({ ...timing, amps: 0 })).toBe(0);
   expect(clockRate({ ...timing, bothWays: false, start: 2 })).toBeGreaterThan(clockRate({ ...timing, bothWays: false }));
+});
+
+it("gives the PT2399 the delays in its data sheet", () => {
+  [[27.6e3, 0.342], [12.1e3, 0.171], [5.8e3, 0.0971], [2.8e3, 0.0616], [894, 0.0385]].forEach(([ohms, seconds]) => expect(Math.abs(echoTime(ohms) / seconds - 1)).toBeLessThan(0.05));
 });

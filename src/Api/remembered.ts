@@ -12,6 +12,14 @@ function read<T>(key: string): T | undefined {
   }
 }
 
+export function remember(key: string, value: unknown) {
+  try {
+    localStorage.setItem(PREFIX + key, JSON.stringify(value));
+  } catch {
+    // Full or blocked storage only means no head start next time.
+  }
+}
+
 /**
  * Calls `apply` with the remembered value (if any), then with the fresh one only if it differs,
  * so a player isn't reloaded for an unchanged list. Resolves when the fresh value is in.
@@ -24,13 +32,8 @@ export async function rememberedThenFresh<T>(
   const old = read<T>(key);
   if (old !== undefined) apply(old);
   const fresh = await load();
-  const json = JSON.stringify(fresh);
-  if (old === undefined || JSON.stringify(old) !== json) apply(fresh);
-  try {
-    localStorage.setItem(PREFIX + key, json);
-  } catch {
-    // Full or blocked storage only means no head start next time.
-  }
+  if (old === undefined || JSON.stringify(old) !== JSON.stringify(fresh)) apply(fresh);
+  remember(key, fresh);
 }
 
 /** Remembered data belongs to whoever is signed in, so it goes on login and logout. */

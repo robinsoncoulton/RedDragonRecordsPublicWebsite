@@ -4,8 +4,9 @@
 // Each send and return loop gets a row of its own below the main one, sharing the same columns.
 
 import { NetPart, Netlist, plusRails } from "./netlist";
-import { BJTS, CHIPS, JFETS, isDual } from "./library";
+import { CHIPS, isDual, isP } from "./library";
 import type { Drawn } from "./parts";
+import { isChip } from "./parts";
 import { returnOf } from "./rig";
 
 type Side = "L" | "R" | "U" | "D";
@@ -38,6 +39,10 @@ export interface Drawing {
   wires: { net: number; points: Point[]; part?: string }[];
   /** Where each net's vertical line stands. */
   trunks: Record<number, number>;
+  /** The row of each net that belongs to a send and return loop, from 1. */
+  lanes: Record<number, number>;
+  /** The net drawn as "Bias", or −1. */
+  bias: number;
   /** Stretches where wires that aren't joined lie on top of each other, which only happens when arranged by hand. */
   clashes: [Point, Point][];
   dots: { net: number; at: Point }[];
@@ -131,7 +136,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
       case "M": {
         const flipX = middle([n[1]]) > middle([n[0], n[2]]) && !isPower(n[1]);
         // P-type parts hang from the supply, so draw them with the emitter/source on top.
-        const flipY = !!(BJTS[part.model ?? ""]?.pnp ?? JFETS[part.model ?? ""]?.p);
+        const flipY = isP(part.model);
         const pins: Pin[] = [
           { net: n[0], x: 1, y: -2, side: "U" },
           { net: n[1], x: -2, y: 0, side: "L" },
@@ -152,13 +157,15 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
         drafts.push({ ...base, shape: part.kind === "POT" ? "pot" : "switch", flipX, flipY, pins: flip(pins, flipX, flipY), room: [-4.5, -4, 4.5, 4], prefer: 4 });
         break;
       }
+      case "PT":
       case "U": {
         const chip = CHIPS[part.model ?? ""];
         if (chip) {
-          const flipX = middle(n.slice(4)) < middle(n.slice(1, 3));
-          // Pins 1 to 4 down the left and 5 to 8 up the right, as on the chip itself. Unused ones get no wire.
-          const pins = n.map((net, i): Pin => ({ net, x: i < 4 ? -3 : 3, y: i < 4 ? i * 2 - 3 : 11 - i * 2, side: i < 4 ? "L" : "R" })).filter((p) => isPower(p.net) || netlist.parts.some((q) => q !== part && q.nets.includes(p.net)));
-          drafts.push({ ...base, shape: "chip", flipX, pins: flip(pins, flipX, false), room: [-4.5, -6, 4.5, 5], prefer: 0 });
+          const half = n.length / 2;
+          const flipX = middle(n.slice(half)) < middle(n.slice(1, half - 1));
+          // The first half of the pins down the left and the rest up the right, as on the chip itself. Unused ones get no wire.
+          const pins = n.map((net, i): Pin => ({ net, x: i < half ? -3 : 3, y: i < half ? i * 2 + 1 - half : half * 3 - 1 - i * 2, side: i < half ? "L" : "R" })).filter((p) => isPower(p.net) || netlist.parts.some((q) => q !== part && q.nets.includes(p.net)));
+          drafts.push({ ...base, shape: "chip", flipX, pins: flip(pins, flipX, false), room: [-4.5, -half - 2, 4.5, half + 1], prefer: 0 });
           break;
         }
         const dual = isDual(part.model);
@@ -252,7 +259,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
   drafts.sort((a, b) => Number(!spot(a)) - Number(!spot(b)) || a.lane - b.lane || rank(a) - rank(b) || span(a) - span(b));
 
   const taken: [number, number, number, number][] = [];
-  const drawing: Drawing = { symbols: [], wires: [], dots: [], power: [], trunks: trunkX, clashes: [], box: [0, 0, 0, 0] };
+  const drawing: Drawing = { symbols: [], wires: [], dots: [], power: [], trunks: trunkX, lanes, bias, clashes: [], box: [0, 0, 0, 0] };
   const joints: Record<number, number[]> = {};
   let lane = 0;
   /** Where the current row starts, and its signal line. */
@@ -401,7 +408,7 @@ function biasNet({ parts, nets }: Netlist, supply: number): number {
 /** Op-amps (− input first) and transistors: signals go in at one end and come out at the other. */
 const oneWay = ({ part, nets: n }: Wired): { from: number[]; to: number[] }[] => {
   const chip = CHIPS[part.model ?? ""];
-  if (chip) return chip.type === "ota" ? [{ from: [n[1], n[2]], to: [n[5]] }] : chip.type === "bbd" ? [{ from: [n[2]], to: [n[6]] }] : [];
+  if (chip) return chip.type === "ota" ? [{ from: [n[1], n[2]], to: [n[5]] }] : chip.line ? [{ from: [n[chip.line.input]], to: [n[chip.line.outs[0]]] }] : chip.type === "echo" ? [{ from: [n[15]], to: [n[14]] }, { from: [n[14]], to: [n[11]] }, { from: [n[12]], to: [n[13]] }] : [];
   if (part.kind === "U") return isDual(part.model) ? [{ from: [n[1], n[2]], to: [n[0]] }, { from: [n[5], n[4]], to: [n[6]] }] : [{ from: [n[1], n[2]], to: [n[5]] }];
   return ["Q", "J", "M"].includes(part.kind) ? [{ from: [n[1]], to: [n[0], n[2]] }] : [];
 };
@@ -473,7 +480,7 @@ function arrange(parts: Wired[], isPower: (net: number) => boolean, bias: number
 /** Left-to-right order of some of the trunks: the signal's start first, its end last, connected nets close together. */
 function orderNets(parts: Wired[], includes: (net: number) => boolean, start?: number, end?: number): number[] {
   const groups = parts.map((p) => ({ p, nets: Array.from(new Set(p.nets.filter(includes))) }));
-  const ways = parts.filter((p) => p.part.kind === "U").flatMap(oneWay);
+  const ways = parts.filter((p) => isChip(p.part.kind)).flatMap(oneWay);
   const order: number[] = [];
   const visit = (net: number) => {
     if (!includes(net) || order.includes(net)) return;

@@ -1,8 +1,8 @@
 // The parts bin: every kind of component you can put on the breadboard. library.ts has the individual models.
 
-import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, isDual } from "./library";
+import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, isDual, isP } from "./library";
 
-export type Kind = "R" | "C" | "L" | "POT" | "D" | "Q" | "J" | "M" | "U" | "OPTO" | "SW" | "WIRE" | "IN" | "OUT" | "SEND" | "RET" | "BAT";
+export type Kind = "R" | "C" | "L" | "POT" | "D" | "Q" | "J" | "M" | "U" | "PT" | "OPTO" | "SW" | "WIRE" | "IN" | "OUT" | "SEND" | "RET" | "BAT";
 
 /** Another pedal in the chain: one of the examples or your saved ones. */
 export interface Plugged {
@@ -66,6 +66,7 @@ export const KINDS: Record<Kind, KindInfo> = {
   J: { label: "JFET", about: "The voltage on its gate controls the current through it. Barely loads the guitar, and distorts softly.", pins: ["drain", "gate", "source"], model: "2N5457", shape: "row" },
   M: { label: "MOSFET", about: "Off until its gate is a few volts above its source. Barely loads the guitar; used in boosters and for switching.", pins: ["drain", "gate", "source"], model: "BS170", shape: "row" },
   U: { label: "Chip", about: "Most are op-amps, which amplify the difference between their two inputs; the resistors around them set the gain. There are also delay chips, their clocks, and amplifiers whose strength you can vary (OTAs).", pins: ["1", "2", "3", "4", "5", "6", "7", "8"], model: "TL072", shape: "dip" },
+  PT: { label: "Echo chip", about: "Records the sound into its memory and plays it back up to about half a second later. Most small delay pedals are built around one.", pins: Array.from({ length: 16 }, (_, i) => `${i + 1}`), model: "PT2399", shape: "dip" },
   OPTO: { label: "Optocoupler (LED + LDR)", about: "An LED facing a light-sensitive resistor. Brighter light means less resistance, which makes a smooth tremolo.", pins: ["anode", "cathode", "LDR a", "LDR b"], shape: "row" },
   SW: { label: "Switch", about: "Joins the middle pin to one side or the other.", pins: ["1", "common", "3"], shape: "row" },
   IN: { label: "Guitar in", about: "Your guitar. Its value is the pickup's own resistance.", pins: ["tip", "sleeve"], unit: "Ω", value: 7e3, shape: "leads" },
@@ -75,6 +76,9 @@ export const KINDS: Record<Kind, KindInfo> = {
   BAT: { label: "Battery", about: "Powers the pedal. The − side is the circuit's ground.", pins: ["+", "−"], unit: "V", value: 9, shape: "leads" },
 };
 
+/** In a case with two rows of numbered pins. */
+export const isChip = (kind: Kind) => KINDS[kind].shape === "dip";
+
 export const TAPERS = ["B (linear)", "A (audio)", "C (reverse audio)"];
 
 export const MODELS: Partial<Record<Kind, string[]>> = {
@@ -82,11 +86,12 @@ export const MODELS: Partial<Record<Kind, string[]>> = {
   Q: Object.keys(BJTS),
   J: Object.keys(JFETS),
   M: Object.keys(MOSFETS),
-  U: [...Object.keys(OPAMPS), ...Object.keys(CHIPS)],
+  U: [...Object.keys(OPAMPS), ...Object.keys(CHIPS).filter((m) => CHIPS[m].type !== "echo")],
+  PT: Object.keys(CHIPS).filter((m) => CHIPS[m].type === "echo"),
   POT: TAPERS,
 };
 
-const LISTS: Partial<Record<Kind, Record<string, { about: string }>>> = { D: DIODES, Q: BJTS, J: JFETS, M: MOSFETS, U: { ...OPAMPS, ...CHIPS } };
+const LISTS: Partial<Record<Kind, Record<string, { about: string }>>> = { D: DIODES, Q: BJTS, J: JFETS, M: MOSFETS, U: { ...OPAMPS, ...CHIPS }, PT: CHIPS };
 /** What this exact model is like, if it has one. */
 export const aboutModel = ({ kind, model }: Pick<Part, "kind" | "model">): string | undefined => LISTS[kind]?.[model ?? ""]?.about;
 
@@ -94,8 +99,9 @@ export const aboutModel = ({ kind, model }: Pick<Part, "kind" | "model">): strin
 export function groupOf(kind: Kind, model: string): string {
   if (kind === "D") return /germanium|Schottky|LED|Zener/i.exec(model)?.[0].replace("germanium", "Germanium") ?? "Silicon";
   if (kind === "Q") return `${BJTS[model].pnp ? "PNP" : "NPN"}, ${/germanium/.test(model) ? "germanium" : BJTS[model].darlington ? "Darlington" : "silicon"}`;
-  if (kind === "J") return JFETS[model].p ? "P-channel" : "N-channel";
+  if (kind === "J" || kind === "M") return isP(model) ? "P-channel" : "N-channel";
   if (kind === "U" && CHIPS[model]) return CHIPS[model].type === "ota" ? "Variable amplifier (OTA)" : "Delay chip and clock";
+  if (kind === "PT") return "Digital echo";
   if (kind === "U") return OPAMPS[model].dual ? "Two op-amps (dual)" : "One op-amp (single)";
   return "";
 }
@@ -115,6 +121,7 @@ export function pinInfo(part: Pick<Part, "kind" | "model">): { name: string; abo
     case "J":
       return named("The output. Works either way round with the source in most JFETs.", "The input. Takes almost no current; more reverse voltage here turns it down.", JFETS[model]?.p ? "Towards the + supply. Its resistor sets the bias." : "Towards ground. Its resistor sets the bias.");
     case "M":
+      if (isP(model)) return named("The output. Current comes out here, towards ground.", "The input. Takes no steady current, but static can destroy it.", "Towards the + supply. A resistor here lowers the gain.");
       return named("The output, usually fed from + through a resistor.", "The input. Takes no steady current, but static can destroy it.", "Towards ground. A resistor here lowers the gain.");
     case "POT":
       return named("One end of the track. The wiper is here when fully anticlockwise.", "The sliding tap that the knob moves.", "The other end. The wiper is here when fully clockwise.");
@@ -131,6 +138,7 @@ export function pinInfo(part: Pick<Part, "kind" | "model">): { name: string; abo
       return named("The signal.", "Ground, the cable's outer braid.");
     case "BAT":
       return named("The supply rail.", "Ground.");
+    case "PT":
     case "U": {
       if (CHIPS[model]) return CHIPS[model].pins.map(([name, about]) => ({ name, about }));
       const minus = "Where feedback from the output comes back to set the gain.";
@@ -228,6 +236,15 @@ export function stockSteps(from: number, to: number): number {
   return steps === 0 || Math.sign(steps) === off ? steps + off : steps;
 }
 
+/** A dual pot or two-pole switch is two parts, "VR1" and "VR1b": the first half of `part`, which turns it, if it's a second one. */
+export const firstHalf = (part: Pick<Part, "id" | "kind">, parts: Part[]) => ((part.kind === "POT" || part.kind === "SW") && /\db$/.test(part.id) ? parts.find((p) => p.kind === part.kind && `${p.id}b` === part.id) : undefined);
+/** The parts with each second half where its first one is. */
+export const inStep = (parts: Part[]): Part[] =>
+  parts.map((p) => {
+    const first = firstHalf(p, parts);
+    return first ? { ...p, pos: first.pos } : p;
+  });
+
 /** Next free "R7"-style name. */
 export function nextId(parts: Part[], kind: Kind): string {
   const used = new Set(parts.map((p) => p.id));
@@ -260,7 +277,9 @@ export function specOf({ kind, value, model }: Part): string {
 /** What to buy: identical parts on one line, smallest value first. */
 export function shoppingList(circuit: Circuit): Line[] {
   const groups: Record<string, Part[]> = {};
-  circuit.parts.forEach((p) => (groups[[p.kind, p.value, p.model].join("|")] ??= []).push(p));
+  // A dual pot or two-pole switch is one thing to buy.
+  const halves = new Map(circuit.parts.map((p) => [firstHalf(p, circuit.parts), p]));
+  circuit.parts.filter((p) => !firstHalf(p, circuit.parts)).forEach((p) => (groups[[p.kind, p.value, p.model, halves.has(p)].join("|")] ??= []).push(p));
   // Wires last.
   const rank = (kind: Kind) => (kind === "WIRE" ? ORDER.length : ORDER.indexOf(kind));
   return Object.values(groups)
@@ -270,7 +289,7 @@ export function shoppingList(circuit: Circuit): Line[] {
       return {
         quantity: parts.length,
         part: LABELS[kind] ?? KINDS[kind].label,
-        value: specOf(parts[0]),
+        value: [specOf(parts[0]), halves.has(parts[0]) && (kind === "POT" ? "dual" : "two poles")].filter(Boolean).join(", "),
         used: kind === "WIRE" ? "" : parts.map((p) => (p.name ? `${p.id} (${p.name})` : p.id)).join(", "),
         parts,
       };

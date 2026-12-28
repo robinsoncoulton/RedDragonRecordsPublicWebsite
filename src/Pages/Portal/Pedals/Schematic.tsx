@@ -1,15 +1,13 @@
 import React from "react";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
-import { GHOST, Hover, Progress, scrollTo } from "./Board";
+import { GHOST, Hover, Progress, fitted, scrollTo } from "./Board";
 import { Heat, shade } from "./heat";
 import { Netlist, plusRails, stripOf } from "./netlist";
-import { BJTS, JFETS } from "./library";
-import { KINDS, formatValue, isJack } from "./parts";
+import { BJTS, JFETS, OPAMPS, isP } from "./library";
+import { KINDS, Kind, Part, formatValue, isJack, isChip } from "./parts";
 import { Drawing, Grip, Layout, Symbol, drawSchematic, layoutOf, moved } from "./layout";
 
-/** Pixels per grid unit. */
-const G = 9;
 /** On each tspan: the site sets a font size on every element, so it isn't inherited. */
 const TEXT = { fontSize: 1.05 };
 
@@ -58,7 +56,7 @@ const Shape: React.FC<{ s: Symbol; ink: string }> = ({ s, ink }) => {
         <>
           <circle r={1.5} cx={0.3} />
           <path d="M-2 0H-.5M-.5-.8V.8M-.2-1V-.5M-.2-.25V.25M-.2.5V1M-.2-.75H1V-2M-.2.75H1V2M-.2 0H1V.75" />
-          <path d="M-.15 0l.6-.3v.6Z" fill={ink} />
+          <path d={isP(model) ? "M.45 0l-.6-.3v.6Z" : "M-.15 0l.6-.3v.6Z"} fill={ink} />
         </>
       );
     }
@@ -68,18 +66,20 @@ const Shape: React.FC<{ s: Symbol; ink: string }> = ({ s, ink }) => {
       return <><path d={`M0-2V-1.1M0 2V1.1M2 0H1.2M1.2 0L.1 ${s.part.pos ? -0.95 : 0.95}`} /><circle r={0.15} cy={-1} /><circle r={0.15} cy={1} /><circle r={0.15} cx={1.2} /></>;
     case "opamp":
       return <><path d="M-2-2V2L2 0ZM-3-1H-2M-3 1H-2M2 0H3M-1.6-1h.6M-1.6 1h.6M-1.3.7v.6" />{s.unit !== "B" && <path d="M0-2V-1M0 2V1" />}{s.trimmed && <path d="M1-.5V-1H3M1 .5V1H3" />}</>;
-    case "chip":
+    case "chip": {
+      const half = KINDS[s.part.kind].pins.length / 2;
       return (
         <>
-          <rect x={-3} y={-4} width={6} height={8} />
+          <rect x={-3} y={-half} width={6} height={half * 2} />
           <g transform={s.flipX ? "scale(-1 1)" : undefined} fill={ink} stroke="none">
-            {[1, 2, 3, 4, 5, 6, 7, 8].map((pin) => {
-              const left = (pin < 5) !== s.flipX;
-              return <text key={pin} x={left ? -2.7 : 2.7} y={(pin < 5 ? pin * 2 - 5 : 13 - pin * 2) + 0.35} textAnchor={left ? "start" : "end"} style={{ fontSize: 0.95 }}>{pin}</text>;
+            {Array.from({ length: half * 2 }, (_, i) => i + 1).map((pin) => {
+              const left = (pin <= half) !== s.flipX;
+              return <text key={pin} x={left ? -2.7 : 2.7} y={(pin <= half ? pin * 2 - 1 - half : half * 3 + 1 - pin * 2) + 0.35} textAnchor={left ? "start" : "end"} style={{ fontSize: 0.95 }}>{pin}</text>;
             })}
           </g>
         </>
       );
+    }
     case "opto":
       return <><rect x={-3} y={-2.6} width={6} height={5.2} strokeDasharray=".3 .25" /><path d="M-3-2H-2V2H-3M3-2H2V-1.1M3 2H2V1.1M1.6-1.1h.8v2.2h-.8ZM-.8-.4l1.4-.3m-.4-.15l.4.15l-.25.3M-.8.4l1.4-.3m-.4-.15l.4.15l-.25.3" /><path d="M-2.6-.5h1.2L-2 .5Z" fill={ink} /><path d="M-2.6.5h1.2" /></>;
     default:
@@ -87,12 +87,31 @@ const Shape: React.FC<{ s: Symbol; ink: string }> = ({ s, ink }) => {
   }
 };
 
+const SHAPES: Partial<Record<Kind, Symbol["shape"]>> = { Q: "transistor", J: "transistor", M: "transistor", POT: "pot", SW: "switch", OPTO: "opto", IN: "jack", OUT: "jack", SEND: "jack", RET: "jack" };
+/** A part's symbol on its own, for a button. */
+export const SymbolIcon: React.FC<{ part: Part }> = ({ part }) => {
+  const { kind, model } = part;
+  const shape = isChip(kind) ? (OPAMPS[model ?? ""] ? "opamp" : "chip") : SHAPES[kind] ?? "across";
+  const flipX = kind === "OUT" || kind === "SEND";
+  return (
+    <svg viewBox={shape === "chip" ? `-5 ${-KINDS[kind].pins.length / 2 - 0.2} 10 ${KINDS[kind].pins.length + 0.4}` : "-3.2 -2.7 6.4 5.4"} aria-hidden fill="none" stroke="currentColor" strokeWidth={0.2} strokeLinecap="round" strokeLinejoin="round">
+      {kind === "WIRE" ? (
+        <><path d="M-2 0H2" /><circle cx={-2} r={0.35} fill="currentColor" /><circle cx={2} r={0.35} fill="currentColor" /></>
+      ) : (
+        <g transform={flipX ? "scale(-1 1)" : undefined}>
+          <Shape s={{ part: { ...part, nets: [] }, unit: "", shape, x: 0, y: 0, flipX: false, flipY: false }} ink="currentColor" />
+        </g>
+      )}
+    </svg>
+  );
+};
+
 /** Where the name and value go: above lying parts, beside standing ones. */
 function labelSpot(s: Symbol): { x: number; y: number; anchor: "middle" | "start" | "end" } {
   if (s.shape === "across") return { x: 0, y: -2, anchor: "middle" };
   if (s.shape === "jack") return { x: s.flipX ? 1 : -1, y: -2, anchor: "middle" };
   if (s.shape === "opamp") return { x: s.flipX ? -1.1 : 1.1, y: -2.7, anchor: s.flipX ? "end" : "start" };
-  if (s.shape === "chip") return { x: 0, y: -5.4, anchor: "middle" };
+  if (s.shape === "chip") return { x: 0, y: -KINDS[s.part.kind].pins.length / 2 - 1.4, anchor: "middle" };
   if (s.shape === "opto") return { x: 0, y: -3.1, anchor: "middle" };
   if (s.shape === "pot" || s.shape === "switch") return s.flipX ? { x: 1, y: -0.5, anchor: "start" } : { x: -1, y: -0.5, anchor: "end" };
   if (s.shape === "transistor" && s.flipX) return { x: -2, y: -0.8, anchor: "end" };
@@ -109,6 +128,11 @@ interface Drag {
   /** Set once it has moved. */
   now?: Layout;
 }
+/** A box being drawn round some parts, corner to corner in the drawing's own units. */
+interface Lasso {
+  from: [number, number];
+  to: [number, number];
+}
 
 export const Schematic: React.FC<{
   name: string;
@@ -124,11 +148,14 @@ export const Schematic: React.FC<{
   layout: Layout | undefined;
   onArrange: (layout: Layout) => void;
   onSelect: (id: string | null) => void;
+  /** Shift-clicking a part, or drawing a box round some. `add`: along with those picked already. */
+  onPick: (ids: string[], add: boolean) => void;
   onHover: (hover: Hover, at: { x: number; y: number }) => void;
-}> = ({ name, netlist, selected, hover, heat, progress, only, zoom, layout, onArrange, onSelect, onHover }) => {
+}> = ({ name, netlist, selected, hover, heat, progress, only, zoom, layout, onArrange, onSelect, onPick, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const [drag, setDrag] = React.useState<Drag | null>(null);
+  const [lasso, setLasso] = React.useState<Lasso | null>(null);
   const drawing = React.useMemo(() => drawSchematic(netlist, drag?.now ?? layout), [netlist, layout, drag?.now]);
   // The view stays put during a drag, or the drawing would slide under the pointer.
   const [l, t, w, h] = drag?.box ?? drawing.box;
@@ -157,11 +184,17 @@ export const Schematic: React.FC<{
   const grab = (grip: Grip) => ({
     onPointerDown: (e: React.PointerEvent) => {
       if (e.button) return;
+      if (e.shiftKey && "part" in grip) return onPick([grip.part], true);
       svg.current!.setPointerCapture(e.pointerId);
       setDrag({ grip, x: e.clientX, y: e.clientY, from: layoutOf(netlist, drawing), box: drawing.box });
     },
   });
+  const spotAt = (e: React.PointerEvent): [number, number] => {
+    const m = svg.current!.getScreenCTM()!;
+    return [(e.clientX - m.e) / m.a, (e.clientY - m.f) / m.d];
+  };
   const onDrag = (e: React.PointerEvent) => {
+    if (lasso) return setLasso({ ...lasso, to: spotAt(e) });
     if (!drag) return;
     const m = svg.current!.getScreenCTM()!;
     const [dx, dy] = [Math.round((e.clientX - drag.x) / m.a), Math.round((e.clientY - drag.y) / m.d)];
@@ -169,7 +202,15 @@ export const Schematic: React.FC<{
     onHover(null, { x: 0, y: 0 });
     setDrag({ ...drag, now: moved(drag.from, netlist, drag.grip, dx, dy) });
   };
-  const onDrop = () => {
+  const onDrop = (e: React.PointerEvent) => {
+    if (lasso) {
+      const [[x1, x2], [y1, y2]] = [0, 1].map((i) => [lasso.from[i], lasso.to[i]].sort((a, b) => a - b));
+      setLasso(null);
+      const inside = drawing.symbols.filter((s) => s.x >= x1 && s.x <= x2 && s.y >= y1 && s.y <= y2).map((s) => s.part.id);
+      if (inside.length) onPick(inside, e.shiftKey);
+      else if (!e.shiftKey) onSelect(null);
+      return;
+    }
     if (drag?.now) onArrange(drag.now);
     // Captured pointers click the drawing rather than the part, so select it here.
     if (drag && "part" in drag.grip) onSelect(drag.grip.part);
@@ -186,21 +227,28 @@ export const Schematic: React.FC<{
     <svg
       ref={svg}
       viewBox={`${l} ${t} ${w} ${h}`}
-      width={w * G * zoom}
-      height={h * G * zoom}
       role="img"
       aria-label={`Schematic: ${name}`}
-      style={{ display: "block", margin: "0 auto", userSelect: "none", WebkitUserSelect: "none" }}
+      style={{ display: "block", width: fitted(w / h, 0, zoom), flexShrink: 0, margin: "auto", userSelect: "none", WebkitUserSelect: "none" }}
       fill="none"
       strokeWidth={0.16}
       strokeLinecap="round"
       strokeLinejoin="round"
       tabIndex={0}
       onKeyDown={onKeyDown}
-      onPointerDown={(e) => e.target === svg.current && onSelect(null)}
+      onPointerDown={(e) => {
+        if (e.target !== svg.current || e.button) return;
+        // A finger scrolls instead.
+        if (e.pointerType === "touch") return onSelect(null);
+        svg.current.setPointerCapture(e.pointerId);
+        setLasso({ from: spotAt(e), to: spotAt(e) });
+      }}
       onPointerMove={onDrag}
       onPointerUp={onDrop}
-      onPointerCancel={() => setDrag(null)}
+      onPointerCancel={() => {
+        setDrag(null);
+        setLasso(null);
+      }}
     >
       {(drag || layout) && (
         <>
@@ -271,6 +319,12 @@ export const Schematic: React.FC<{
           </g>
         );
       })}
+      {lasso && (
+        <rect
+          x={Math.min(lasso.from[0], lasso.to[0])} y={Math.min(lasso.from[1], lasso.to[1])} width={Math.abs(lasso.to[0] - lasso.from[0])} height={Math.abs(lasso.to[1] - lasso.from[1])}
+          fill={colors.primary} fillOpacity={0.12} stroke={colors.primary} strokeDasharray="0.6 0.5" pointerEvents="none"
+        />
+      )}
     </svg>
   );
 };

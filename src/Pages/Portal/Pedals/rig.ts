@@ -2,7 +2,7 @@
 
 import { OVERSAMPLE, Oversampler, Port, Readings, Sim } from "./engine";
 import { Netlist, NetPart, buildNetlist } from "./netlist";
-import type { Circuit, Kind, Plugged } from "./parts";
+import type { Circuit, Kind, Part, Plugged } from "./parts";
 
 export interface Stage {
   /** Says which pedal this is after an edit, so it carries on playing. */
@@ -37,6 +37,24 @@ export const turned = (pedal: Circuit, { knobs = {} }: Plugged): Circuit => ({
   ...pedal,
   parts: pedal.parts.map((p) => (knobs[p.id] === undefined ? p : { ...p, pos: knobs[p.id] })),
 });
+
+/** Some parts with their knobs and switches, and those of the pedals plugged in, where they are now. */
+export const knobsFrom = (now: Part[], parts: Part[]): Part[] =>
+  parts.map((p) => {
+    const same = now.find((o) => o.id === p.id && o.kind === p.kind);
+    if (!same) return p;
+    if (p.pedals) {
+      const left = [...(same.pedals ?? [])];
+      // The same pedal may be in the chain twice.
+      return { ...p, pedals: p.pedals.map((plugged) => left.splice(left.findIndex((o) => o.from === plugged.from) >>> 0, 1)[0] ?? plugged) };
+    }
+    return same.pos === undefined || same.pos === p.pos ? p : { ...p, pos: same.pos };
+  });
+/** Whether two boards differ in nothing but where the knobs and switches are. */
+export const onlyTurned = (a: Part[], b: Part[]) => {
+  const still = (parts: Part[]) => JSON.stringify(parts.map(({ pos, pedals = [], ...p }) => [p, pedals.map((o) => o.from)]));
+  return still(a) === still(b);
+};
 
 /** Puts cables in some of a pedal's jacks, by kind or id. A send and return with nothing between them are simply wired together. */
 function wired(netlist: Netlist, jacks: string[], values: Partial<Record<Kind, number>> = {}): Netlist {

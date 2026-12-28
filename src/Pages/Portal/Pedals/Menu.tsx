@@ -29,6 +29,10 @@ const Box = styled.details<ThemedElementProps>`
       border-color: ${({ theme }) => getColors(theme).primary};
     }
   }
+  /* Closed, a browser may still count it in the page's width. */
+  &:not([open]) > div {
+    display: none;
+  }
   &[open] > summary {
     border-color: ${({ theme }) => getColors(theme).primary};
   }
@@ -77,6 +81,14 @@ export const Menu: React.FC<{ label: React.ReactNode; children: React.ReactNode 
   const { theme } = useTheme();
   const box = React.useRef<HTMLDetailsElement>(null);
   const [open, setOpen] = React.useState(false);
+  React.useLayoutEffect(() => {
+    const panel = box.current?.lastElementChild as HTMLElement | null;
+    if (!panel) return;
+    panel.style.transform = "";
+    // Clear of the page's own border too.
+    const over = panel.getBoundingClientRect().right - (document.documentElement.clientWidth - 24);
+    if (open && over > 0) panel.style.transform = `translateX(${-over}px)`;
+  }, [open]);
   React.useEffect(() => {
     if (!open) return;
     const close = (e: Event) => {

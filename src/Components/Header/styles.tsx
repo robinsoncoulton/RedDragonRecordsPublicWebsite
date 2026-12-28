@@ -55,9 +55,10 @@ export const StyledHeader = styled.div<{
     !$isPastThreshold || $forceOpaque ? "0.14s" : "0.35s"};
   position: fixed;
   top: 0;
-  left: 50%;
+  /* A page can open a sidebar on the right (see Pedals/Ask). */
+  left: calc(50% - var(--sidebar, 0px) / 2);
   transform: translateX(-50%);
-  width: 100%;
+  width: calc(100% - var(--sidebar, 0px));
   max-width: ${designTokens.size.contentMax};
   box-sizing: border-box;
   padding-top: env(safe-area-inset-top, 0px);
@@ -66,7 +67,7 @@ export const StyledHeader = styled.div<{
   align-items: center;
   z-index: 2003;
   ${maskGradient}
-  transition: --header-fade-start var(--header-fade-duration) ease-in-out,
+  transition: left 0.25s ease, width 0.25s ease, --header-fade-start var(--header-fade-duration) ease-in-out,
     --header-m0 var(--header-fade-duration) ease-in-out,
     --header-m1 var(--header-fade-duration) ease-in-out,
     --header-m2 var(--header-fade-duration) ease-in-out;

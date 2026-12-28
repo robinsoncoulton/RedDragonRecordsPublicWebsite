@@ -4,6 +4,8 @@
   position: relative;
   box-sizing: border-box;
   overflow: hidden;
+  /* Unlike hidden, this lets what's inside stick to the window. */
+  overflow: clip;
 }
 
 .poster-frame__inner {

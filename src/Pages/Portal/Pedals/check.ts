@@ -3,7 +3,7 @@
 import type { Probe, Readings } from "./engine";
 import { CHIPS, isDual } from "./library";
 import { Netlist, NetPart, plusRails } from "./netlist";
-import { formatValue, pinInfo } from "./parts";
+import { formatValue, pinInfo, isChip } from "./parts";
 import { returnOf } from "./rig";
 
 export interface Problem {
@@ -19,7 +19,7 @@ const BATTERY_AMPS = 0.1;
 
 export const pinName = (p: NetPart, i: number) => {
   const { name } = pinInfo(p)[i];
-  return p.kind === "U" ? `pin ${i + 1} (${name})` : p.kind === "POT" && i !== 1 ? `lug ${name}` : name;
+  return isChip(p.kind) ? `pin ${i + 1} (${name})` : p.kind === "POT" && i !== 1 ? `lug ${name}` : name;
 };
 
 /** `rest`: the circuit measured with nothing playing. */
@@ -46,7 +46,7 @@ export function checkCircuit(netlist: Netlist, rest: Readings & { drops: Probe[]
     if (p.nets.length === 2 && p.nets[0] === p.nets[1]) return add(`${p.id} has both ends joined together, so it does nothing.`, p);
     // Pins that may be left empty: a battery nothing needs yet, a knob or switch used on one side, and an op-amp's spare pins or unused half.
     let optional: number[] = p.kind === "POT" || p.kind === "SW" ? [0, 2] : p.kind === "BAT" ? [0] : [];
-    if (p.kind === "U") {
+    if (isChip(p.kind)) {
       const chip = CHIPS[p.model ?? ""];
       const dual = isDual(p.model);
       const supply = chip?.plus ?? (dual ? 7 : 6);
@@ -57,7 +57,7 @@ export function checkCircuit(netlist: Netlist, rest: Readings & { drops: Probe[]
         add(`${p.id} has no power. The ${p.model} needs + on pin ${supply + 1} and ground on pin ${minus + 1}.`, p);
       }
       if (chip?.type === "bbd" && !parts.some((o) => CHIPS[o.model ?? ""]?.type === "clock" && [o.nets[1], o.nets[3]].every((net) => net === p.nets[1] || net === p.nets[5])))
-        add(`${p.id} has no clock, so nothing comes out. Join its pins 2 and 6 to an MN3102's pins 2 and 4.`, p);
+        add(`${p.id} has no clock, so nothing comes out. Join its clock 1 and clock 2 to an MN3102's pins 2 and 4.`, p);
       const outputs = chip && chip.type !== "ota" ? [] : dual ? [0, 6] : [5];
       outputs.filter((i) => power.has(p.nets[i])).forEach((i) => add(`${p.id} ${pinName(p, i)} is joined straight to the supply or ground.`, p));
     }

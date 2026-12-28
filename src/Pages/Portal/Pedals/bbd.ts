@@ -27,17 +27,22 @@ export function clockRate({ supply, farads, amps, bothWays, jump, start }: Timin
   return Math.min(1e6, 0.5 / period);
 }
 
-const SIZE = 1 << 14;
-/** 1024 stages, two per clock pulse. */
-export const PULSES = 512;
+/** The PT2399's delay for a resistor on its pin 6, seconds: fits its data sheet's table to 5%. */
+export const echoTime = (ohms: number) => 0.028 + 11.4e-6 * ohms;
 
 export class Buckets {
-  private readonly volts = new Float32Array(SIZE);
+  private readonly volts: Float32Array;
   /** The clock pulse each was stored at. */
-  private readonly when = new Float64Array(SIZE);
+  private readonly when: Float64Array;
   private pulse = 0;
   private head = 0;
   private tail = 0;
+
+  /** `pulses`: how many it takes to get through. `size`: the most steps it remembers, a power of two. */
+  constructor(readonly pulses: number, private readonly size: number) {
+    this.volts = new Float32Array(size);
+    this.when = new Float64Array(size);
+  }
 
   /** Every bucket holding the same voltage. */
   fill(volts: number) {
@@ -47,20 +52,20 @@ export class Buckets {
     this.when[0] = this.pulse;
   }
 
-  /** Stores `volts` and returns what went in 512 pulses ago. `pulses`: how many have passed since the last call. */
-  step(volts: number, pulses: number): number {
-    const { when } = this;
-    this.pulse += pulses;
-    this.head = (this.head + 1) % SIZE;
+  /** Stores `volts` and returns what went in `this.pulses` ago. `passed`: how many pulses have passed since the last call. */
+  step(volts: number, passed: number): number {
+    const { when, size } = this;
+    this.pulse += passed;
+    this.head = (this.head + 1) % size;
     this.volts[this.head] = volts;
     when[this.head] = this.pulse;
     // A clock too slow for the memory loses its oldest buckets.
-    if (this.tail === this.head) this.tail = (this.tail + 1) % SIZE;
-    const due = this.pulse - PULSES;
-    let next = (this.tail + 1) % SIZE;
+    if (this.tail === this.head) this.tail = (this.tail + 1) % size;
+    const due = this.pulse - this.pulses;
+    let next = (this.tail + 1) % size;
     while (next !== this.head && when[next] <= due) {
       this.tail = next;
-      next = (next + 1) % SIZE;
+      next = (next + 1) % size;
     }
     const gap = when[next] - when[this.tail];
     const share = gap > 0 ? Math.min(1, Math.max(0, (due - when[this.tail]) / gap)) : 0;

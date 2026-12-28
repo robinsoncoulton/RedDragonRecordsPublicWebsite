@@ -1,16 +1,19 @@
 import type { RigPlan } from "./rig";
 import type { FromWorker, ToWorker } from "./render.worker";
+import type { Heard } from "./signal";
 
 export const SAMPLE_RATE = 48000;
 const CHUNK = 2048;
 /** Audio kept queued: a knob turn is heard after about this long. */
 const LOOKAHEAD_S = 0.2;
+/** Chunks to look back over: about four seconds. */
+const KEPT = 94;
 
 /** Loops a guitar recording through the circuit and plays the result. */
 export class PedalPlayer {
   readonly ctx = new AudioContext({ latencyHint: "playback", sampleRate: SAMPLE_RATE });
+  /** Both are called as a chunk starts to be heard, which is a little after it's worked out. */
   onReport: (report: FromWorker) => void = () => {};
-  /** Called as a chunk starts to be heard, which is a little after its report. */
   onTraces: (traces: Float32Array[]) => void = () => {};
   /** The connection to send traces of, by net number. */
   probe = -1;
@@ -30,8 +33,12 @@ export class PedalPlayer {
   private run = 0;
   private playing = false;
   private queuedUntil = 0;
+  /** What has been heard of the circuit as it is now, newest last. */
+  private heard: { traces: Float32Array[]; probe: number }[] = [];
+  /** Counts changes to the circuit. */
+  private version = 0;
   /** The guitar for the chunk being rendered, for bypass. */
-  private pending = new Float32Array(0);
+  private pending = { input: new Float32Array(0), version: 0, probe: -1 };
 
   constructor() {
     this.spectra.forEach((s) => (s.fftSize = 8192));
@@ -68,6 +75,8 @@ export class PedalPlayer {
 
   /** `restart`: a different pedal, rather than an edit to the one playing. */
   setCircuit(plan: RigPlan, restart: boolean) {
+    this.version++;
+    this.heard = [];
     this.send({ type: "circuit", plan, sampleRate: SAMPLE_RATE, restart });
   }
 
@@ -118,13 +127,25 @@ export class PedalPlayer {
     void this.ctx.close();
   }
 
+  /** The last few seconds heard of the circuit as it is now, if any. */
+  recent(): Heard | undefined {
+    if (!this.heard.length) return undefined;
+    const joined = (i: number, chunks = this.heard) => {
+      const all = new Float32Array(chunks.length * CHUNK);
+      chunks.forEach(({ traces }, k) => all.set(traces[i], k * CHUNK));
+      return all;
+    };
+    const { probe } = this.heard[this.heard.length - 1];
+    return { guitar: joined(0), output: joined(1), ...(probe >= 0 && this.heard.every((h) => h.probe === probe) && { probe: { net: probe, trace: joined(2) } }) };
+  }
+
   private request() {
     const input = new Float32Array(CHUNK);
     for (let i = 0; i < CHUNK; i++) {
       input[i] = this.guitar[this.at] * this.level;
       this.at = (this.at + 1) % this.guitar.length;
     }
-    this.pending = input;
+    this.pending = { input, version: this.version, probe: this.probe };
     this.send({ type: "render", id: this.run, input, probe: this.probe });
   }
 
@@ -134,12 +155,16 @@ export class PedalPlayer {
     // First chunk, or the circuit fell behind: start again a little ahead of now.
     if (this.queuedUntil < now) this.queuedUntil = now + 0.1;
     this.schedule(report.output, this.wet, this.spectra[1]);
-    this.schedule(this.pending, this.dry, this.spectra[0]);
-    const heard = this.run;
-    setTimeout(() => heard === this.run && this.onTraces(report.traces), (this.queuedUntil - now) * 1000);
-    this.queuedUntil += CHUNK / SAMPLE_RATE;
-    this.onReport(report);
+    this.schedule(this.pending.input, this.dry, this.spectra[0]);
+    const { version, probe } = this.pending;
     const run = this.run;
+    setTimeout(() => {
+      if (run !== this.run) return;
+      if (version === this.version) this.heard = [...this.heard.slice(1 - KEPT), { traces: report.traces, probe }];
+      this.onTraces(report.traces);
+      this.onReport(report);
+    }, (this.queuedUntil - now) * 1000);
+    this.queuedUntil += CHUNK / SAMPLE_RATE;
     const wait = Math.max(0, this.queuedUntil - now - LOOKAHEAD_S);
     if (wait === 0) this.request();
     else setTimeout(() => run === this.run && this.request(), wait * 1000);

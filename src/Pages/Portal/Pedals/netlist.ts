@@ -1,7 +1,12 @@
 import { CHIPS, isDual } from "./library";
-import { Circuit, KINDS, Kind, Part, pinOrder } from "./parts";
+import { Circuit, KINDS, Kind, Part, inStep, pinOrder } from "./parts";
 
+/** Columns on one breadboard. When it's full another goes underneath, its columns numbered on from the last. */
 export const COLUMNS = 63;
+/** shortcut: fifteen boards, as hole names have room for three figures; far more than the simulator could play live. */
+export const MOST = 15 * COLUMNS;
+/** From one board down to the next, in hole spacings. */
+export const PITCH = 25;
 export const ROWS = "abcdefghij";
 /** How far down the board each row is, in hole spacings. */
 export const ROW_Y: Record<string, number> = { "t+": 1, "t-": 2, "b-": 19, "b+": 20 };
@@ -9,16 +14,41 @@ ROWS.split("").forEach((r, i) => (ROW_Y[r] = i < 5 ? i + 5 : i + 7));
 
 /** Holes are "a12"…"j12" on the board and "t+12"/"t-12"/"b+12"/"b-12" on the power rails. */
 export function parseHole(hole: string): { row: string; col: number } | null {
-  const m = /^([a-j]|[tb][+-])(\d{1,2})$/.exec(hole);
+  const m = /^([a-j]|[tb][+-])(\d{1,3})$/.exec(hole);
   const col = m ? Number(m[2]) : 0;
-  return m && col >= 1 && col <= COLUMNS ? { row: m[1], col } : null;
+  return m && col >= 1 && col <= MOST ? { row: m[1], col } : null;
 }
 
-/** The metal strip under a hole: five holes per column on each side of the gap; rails run the whole length. */
+/** Which board a column is on, from 0. */
+export const boardOf = (col: number) => Math.floor((col - 1) / COLUMNS);
+/** Where a hole is, across and down, in hole spacings. */
+export function placeOf(hole: string): [x: number, y: number] {
+  const { row, col } = parseHole(hole)!;
+  return [((col - 1) % COLUMNS) + 1, ROW_Y[row] + boardOf(col) * PITCH];
+}
+
+/** The metal strip under a hole: five holes per column on each side of the gap; rails run the whole length, and on through every board. */
 export function stripOf(hole: string): string {
   const { row, col } = parseHole(hole)!;
   if (row.length === 2) return row;
   return `${row <= "e" ? "t" : "b"}${col}`;
+}
+
+/** How many columns there are on the boards these parts need, with somewhere left to put a chip. */
+export function columnsOf(parts: Pick<Part, "at">[]): number {
+  const used: boolean[] = [];
+  let last = 1;
+  parts.forEach((p) => p.at.forEach((hole) => {
+    const { row, col } = parseHole(hole)!;
+    last = Math.max(last, col);
+    if (row.length === 1) used[col] = true;
+  }));
+  const columns = (boardOf(last) + 1) * COLUMNS;
+  for (let col = 1, run = 0; col <= columns; col++) {
+    run = used[col] ? 0 : col % COLUMNS === 1 ? 1 : run + 1;
+    if (run === KINDS.U.pins.length / 2) return columns;
+  }
+  return Math.min(MOST, columns + COLUMNS);
 }
 
 export interface NetPart extends Part {
@@ -53,7 +83,7 @@ export function buildNetlist(circuit: Circuit): Netlist {
   if (groundPart) net(groundPart.at[1]);
   else count = 1;
 
-  const parts = circuit.parts
+  const parts = inStep(circuit.parts)
     .filter((p) => p.kind !== "WIRE")
     .map((p) => {
       const nets: number[] = [];
@@ -66,21 +96,21 @@ export function buildNetlist(circuit: Circuit): Netlist {
 }
 
 /** Holes a part covers when its first lead goes in `hole`; null if it doesn't fit there. */
-export function footprint(kind: Kind, hole: string): string[] | null {
+export function footprint(kind: Kind, hole: string, columns = COLUMNS): string[] | null {
   const at = parseHole(hole);
   if (!at || at.row.length === 2) return null;
   const { shape, pins } = KINDS[kind];
+  const width = shape === "dip" ? pins.length / 2 : pins.length;
+  if (at.col + width - 1 > columns || boardOf(at.col + width - 1) !== boardOf(at.col)) return null;
   if (shape === "dip") {
-    // Notch to the left: pins 1–4 run along row f, 5–8 come back along row e.
-    if (at.col + 3 > COLUMNS) return null;
-    return [0, 1, 2, 3].map((i) => `f${at.col + i}`).concat([3, 2, 1, 0].map((i) => `e${at.col + i}`));
+    // Notch to the left: the first half of the pins run along row f, and the rest come back along row e.
+    return pins.map((_, i) => (i < width ? `f${at.col + i}` : `e${at.col + pins.length - 1 - i}`));
   }
-  if (at.col + pins.length - 1 > COLUMNS) return null;
   return pins.map((_, i) => `${at.row}${at.col + i}`);
 }
 
 /** The part's holes after dragging it from one hole to another; null if a lead would miss the board. */
-export function shifted(holes: string[], from: string, to: string): string[] | null {
+export function shifted(holes: string[], from: string, to: string, columns = COLUMNS): string[] | null {
   const a = parseHole(from)!;
   const b = parseHole(to)!;
   // Rail leads slide along their rail; dragging to or from a rail only changes the column.
@@ -89,7 +119,12 @@ export function shifted(holes: string[], from: string, to: string): string[] | n
     const { row, col } = parseHole(h)!;
     return `${row.length === 2 ? row : ROWS[ROWS.indexOf(row) + rows] ?? "?"}${col + b.col - a.col}`;
   });
-  return moved.every(parseHole) ? moved : null;
+  // All of it moves by the same number of boards, or its legs would be split between two.
+  const down = boardOf(b.col) - boardOf(a.col);
+  return moved.every((h, i) => {
+    const at = parseHole(h);
+    return !!at && at.col <= columns && boardOf(at.col) - boardOf(parseHole(holes[i])!.col) === down;
+  }) ? moved : null;
 }
 
 /** The hole straight across the middle gap: a ↔ j, e ↔ f. */
@@ -133,18 +168,20 @@ export const isFree = (circuit: Circuit, holes: string[], ignore?: string) =>
   new Set(holes).size === holes.length &&
   !circuit.parts.some((p) => p.id !== ignore && p.at.some((h) => holes.includes(h)));
 
-/** The bare wire to solder under a perfboard, where nothing joins the holes for you: each strip's first and last used holes. */
-export function joints(parts: Pick<Part, "at">[]): Record<string, [string, string]> {
+/** The bare wire to solder under a perfboard, where nothing joins the holes for you: the first and last used holes of each strip, or of a rail on each board. */
+export function joints(parts: Pick<Part, "at">[]): { strip: string; ends: [string, string] }[] {
   const place = (hole: string) => {
     const { row, col } = parseHole(hole)!;
     return row.length === 2 ? col : ROWS.indexOf(row);
   };
-  const ends: Record<string, [string, string]> = {};
+  const found: Record<string, { strip: string; ends: [string, string] }> = {};
   parts.forEach((p) => p.at.forEach((hole) => {
-    const [first, last] = ends[stripOf(hole)] ?? [hole, hole];
-    ends[stripOf(hole)] = [place(hole) < place(first) ? hole : first, place(hole) > place(last) ? hole : last];
+    const strip = stripOf(hole);
+    const key = `${strip} ${boardOf(parseHole(hole)!.col)}`;
+    const [first, last] = found[key]?.ends ?? [hole, hole];
+    found[key] = { strip, ends: [place(hole) < place(first) ? hole : first, place(hole) > place(last) ? hole : last] };
   }));
-  return ends;
+  return Object.values(found);
 }
 
 /**

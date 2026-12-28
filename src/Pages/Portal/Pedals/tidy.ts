@@ -1,9 +1,9 @@
-// Lays a pedal out afresh on the board. The connections are the only thing kept: every wire is thrown away and only the
-// ones the new places need are put back. It shuffles parts about for a set time, keeping what makes the board less
-// tangled (simulated annealing), so two goes can come out differently.
+// Finds the holes for one stage of a pedal (see arrange.ts). Every wire is thrown away and only the ones the new places
+// need are put back. It shuffles parts about for a set time, keeping what makes the board easier to follow (simulated
+// annealing), so two goes can come out differently.
 
-import { COLUMNS, NetPart, ROW_Y, buildNetlist, parseHole, plusRails } from "./netlist";
-import { Circuit, KINDS, Part, isJack, pinOrder } from "./parts";
+import { COLUMNS, NetPart, Netlist, PITCH, boardOf, buildNetlist, parseHole, placeOf, plusRails } from "./netlist";
+import { Circuit, KINDS, Part, isJack, pinOrder, isChip } from "./parts";
 
 type Point = [number, number];
 /** Something lying on the board: a line between two points, and the thick part in the middle. */
@@ -31,24 +31,26 @@ interface Spot {
   parked?: boolean;
 }
 
-const LAST = COLUMNS - 1;
-/** What each column costs that something is away from its place in the order the signal runs. */
-const PULL = 0.5;
+/** What each column costs that something is away from where the schematic has it. */
+const PULL = 2;
+/** What it costs for each part to be a column away from where the schematic has it, and for two to be the wrong way up. */
+const LEAN = 2;
+const UPRIGHT = 10;
 /** Worse than any tangle: something has nowhere to go. */
 const STUCK = 300;
 
-const point = (hole: string): Point => {
-  const { row, col } = parseHole(hole)!;
-  return [col, ROW_Y[row]];
+export const offBoard = (p: Part) => p.kind === "BAT" || isJack(p.kind);
+export const onRight = (p: Part) => p.kind === "OUT" || p.kind === "SEND";
+/** A jack's signal lead, from its hole to roughly where the jack is drawn beside or under the board. */
+export const cable = (p: Part, hole: string): Body => {
+  const [x] = placeOf(hole);
+  const down = boardOf(parseHole(hole)!.col) * PITCH;
+  return { a: placeOf(hole), b: p.kind === "SEND" || p.kind === "RET" ? [x, down + 22] : [onRight(p) ? COLUMNS + 4 : -3, down + 12], type: "wire" };
 };
-const offBoard = (p: Part) => p.kind === "BAT" || isJack(p.kind);
-const onRight = (p: Part) => p.kind === "OUT" || p.kind === "SEND";
-/** A jack's signal lead, from its hole to roughly where the jack is drawn beside the board. */
-const cable = (p: Part, hole: string): Body => ({ a: point(hole), b: [onRight(p) ? 67 : -3, 12], type: "wire" });
 
-function bodyOf(kind: Part["kind"], at: string[]): Body {
-  const a = point(at[0]);
-  const b = point(at[at.length - 1]);
+export function bodyOf(kind: Part["kind"], at: string[]): Body {
+  const a = placeOf(at[0]);
+  const b = placeOf(at[at.length - 1]);
   if (kind === "WIRE") return { a, b, type: "wire" };
   if (KINDS[kind].shape === "leads") {
     const half = Math.min(0.5, 1 / (Math.hypot(b[0] - a[0], b[1] - a[1]) || 1));
@@ -57,7 +59,7 @@ function bodyOf(kind: Part["kind"], at: string[]): Body {
   }
   const rigid = (from: Point, to: Point, reach: number): Body => ({ a: from, b: to, core: { a: from, b: to, reach }, type: "rigid" });
   const [left, right] = [Math.min(a[0], b[0]), Math.max(a[0], b[0])];
-  if (kind === "U") return rigid([left, 10.5], [left + 3, 10.5], 1.7);
+  if (isChip(kind)) return rigid([left, 10.5], [left + KINDS[kind].pins.length / 2 - 1, 10.5], 1.7);
   if (kind === "POT") {
     const knob: Point = [left + 1, a[1] + (a[1] < 10 ? -1.3 : 1.3)];
     return rigid(knob, knob, 1.3);
@@ -85,7 +87,9 @@ function meet(m: Line, n: Line, near: number): boolean {
 }
 
 /** How bad it is that two things lie over each other; 0 if they don't. */
-function clash(m: Body, n: Body): number {
+export function clash(m: Body, n: Body): number {
+  // One wire on top of another along a row hides it.
+  if (m.type === "wire" && n.type === "wire" && [m.b, n.a, n.b].every((p) => p[1] === m.a[1])) return meet(m, n, 0.3) ? 40 : 0;
   if (!meet(m, n, (m.core?.reach ?? 0.2) + (n.core?.reach ?? 0.2))) return 0;
   if (m.core && n.core && meet(m.core, n.core, m.core.reach + n.core.reach)) return 60;
   if ((m.core && meet(m.core, n, m.core.reach + 0.15)) || (n.core && meet(n.core, m, n.core.reach + 0.15))) return m.type === "rigid" || n.type === "rigid" ? 20 : 12;
@@ -93,10 +97,10 @@ function clash(m: Body, n: Body): number {
 }
 
 /** Long and slanting are harder to follow, and a part squeezed between close holes hides its markings. */
-function stretch({ a, b, type }: Body): number {
+export function stretch({ a, b, type }: Body): number {
   const [x, y] = [Math.abs(a[0] - b[0]), Math.abs(a[1] - b[1])];
   const long = Math.hypot(x, y);
-  return (type === "wire" ? 6 + long * 0.7 : long + Math.max(0, 2.9 - long) * 6) + Math.max(0, long - 9) * 2 + (Math.min(x, y) ? 2 + Math.min(x, y) * 1.2 : 0);
+  return (type === "wire" ? 6 + long * 0.7 : long + Math.max(0, 2.9 - long) * 6) + Math.max(0, long - 9) * 2 + (Math.min(x, y) ? 2 + Math.min(x, y) * 4 : 0);
 }
 
 /** How hard a board is to read: lower is better. */
@@ -107,13 +111,34 @@ export function tangle(parts: Part[]): number {
   return bodies.reduce((sum, m, i) => sum + (m.type === "rigid" || i >= lying.length ? 0 : stretch(m)) + bodies.slice(i + 1).reduce((s, n) => s + clash(m, n), 0), 0);
 }
 
-/** The same circuit on a tidier board, or null if it found none better. Takes `ms` milliseconds. */
-export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
-  const netlist = buildNetlist(circuit);
-  const { parts } = netlist;
-  const uses = (net: number) => parts.reduce((n, p) => n + p.nets.filter((o) => o === net).length, 0);
+/** Which rail each connection has to itself: − for ground, + for the supply most parts use, v for the bias voltage. */
+export function railsOf(netlist: Netlist, bias = -1) {
+  const uses = (net: number) => netlist.parts.reduce((n, p) => n + p.nets.filter((o) => o === net).length, 0);
   const plus = plusRails(netlist).sort((a, b) => uses(b) - uses(a))[0];
-  const railOf = (net: number) => (net === 0 ? "-" : net === plus ? "+" : null);
+  return (net: number) => (net === 0 ? "-" : net === plus ? "+" : net === bias && uses(net) > 4 ? "v" : null);
+}
+
+/** One stage of a circuit, without the jacks, and the holes to leave free on each of its connections. */
+interface Stage {
+  ids: Set<string>;
+  spare: number[];
+  /** Where each connection stands in the schematic, and which one is the bias voltage. */
+  trunks: Record<number, number>;
+  bias: number;
+  /** Where each part stands in the schematic. */
+  drawn: Record<string, Point>;
+}
+
+/** Roughly how many columns a part takes up. */
+export const widthOf = (p: Part) => (isChip(p.kind) ? KINDS[p.kind].pins.length / 2 : KINDS[p.kind].shape === "leads" ? 0.5 : KINDS[p.kind].pins.length);
+
+/** The holes for one stage of a circuit. */
+export function layOut(circuit: Circuit, ms: number, seed: number, stage: Stage, wanted?: number): { cost: number; at: Record<string, string[]>; wires: string[][] } | null {
+  const netlist = buildNetlist(circuit);
+  const parts = netlist.parts.filter((p) => stage.ids.has(p.id));
+  const columns = Math.min(COLUMNS, wanted ?? 10 + Math.ceil(parts.reduce((n, p) => n + widthOf(p), 0) * 1.6));
+  const last = columns - 1;
+  const railOf = railsOf(netlist, stage.bias);
   const legs = (p: NetPart) => pinOrder(p).map((pin) => p.nets[pin]);
 
   let state = (seed * 7919) >>> 0;
@@ -122,63 +147,70 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
 
   const items: Item[] = parts.filter((p) => KINDS[p.kind].shape !== "leads").map((part) => ({ part, nets: legs(part) }));
   // Chips first, as they can only go in the middle, then knobs, which need the outside.
-  const rank = ({ part }: Item) => (part!.kind === "U" ? 0 : part!.kind === "POT" ? 1 : 2);
+  const rank = ({ part }: Item) => (isChip(part!.kind) ? 0 : part!.kind === "POT" ? 1 : 2);
   items.sort((a, b) => rank(a) - rank(b));
-  const loose = parts.filter((p) => KINDS[p.kind].shape === "leads" && !offBoard(p));
-  const outside = parts.filter(offBoard);
+  const loose = parts.filter((p) => KINDS[p.kind].shape === "leads");
 
   // A strip has five holes: enough of them for every lead, and for the wires between a net's strips.
   for (let net = 1; net < netlist.nets; net++) {
     if (railOf(net)) continue;
-    const leads = [...loose, ...outside].reduce((n, p) => n + p.nets.filter((o) => o === net).length, 0);
+    const leads = loose.reduce((n, p) => n + p.nets.filter((o) => o === net).length, 0);
     let strips = items.reduce((n, item) => n + item.nets.filter((o) => o === net).length, 0);
     let room = strips * 4;
-    while (leads && (!strips || leads + 2 * (strips - 1) > room)) {
+    const taken = leads + (stage.spare[net] ?? 0);
+    while (taken && (!strips || taken + 2 * (strips - 1) > room)) {
       items.push({ nets: [net] });
       strips++;
       room += 5;
     }
   }
 
-  /** How many parts each net is from the jacks of a kind, not counting through the rails. */
-  const stepsFrom = (kinds: string[]) => {
-    const far: number[] = [];
-    const queue = parts.filter((p) => kinds.includes(p.kind)).map((p) => p.nets[0]);
-    queue.forEach((net) => (far[net] = 0));
-    while (queue.length) {
-      const net = queue.shift()!;
-      parts.filter((p) => !offBoard(p) && p.nets.includes(net)).forEach((p) => p.nets.forEach((n) => {
-        if (railOf(n) || far[n] !== undefined) return;
-        far[n] = far[net] + 1;
-        queue.push(n);
-      }));
-    }
-    return far;
-  };
-  items.filter((item) => item.part?.kind === "U").forEach((chip) => chip.nets.forEach((net) => {
+  items.filter((item) => item.part && isChip(item.part.kind)).forEach((chip) => chip.nets.forEach((net) => {
     const crowded = loose.some((p) => p.nets.includes(net) && p.nets.every((n) => chip.nets.includes(n)));
     if (crowded && !railOf(net) && !items.some((o) => o.spare && o.nets[0] === net)) items.push({ nets: [net], spare: true });
   }));
 
-  const isChip = (item: Item) => item.part?.kind === "U";
-  const width = (item: Item) => (isChip(item) ? 4 : item.nets.length);
-  /** The strip under each leg: its column, plus 100 on the lower half. */
+  const onChip = (item: Item) => !!item.part && isChip(item.part.kind);
+  const width = (item: Item) => (onChip(item) ? item.nets.length / 2 : item.nets.length);
+  /** The strip under each leg: its column, plus 1000 on the lower half. */
   const under = (item: Item, { low, col, turned, parked }: Spot) =>
-    parked ? [] : item.nets.map((_, i) => (isChip(item) ? (i < 4 ? 100 + col + i : col + 7 - i) : (low ? 100 : 0) + (turned ? col + item.nets.length - 1 - i : col + i)));
+    parked ? [] : item.nets.map((_, i) => (onChip(item) ? (i < width(item) ? 1000 + col + i : col + item.nets.length - 1 - i) : (low ? 1000 : 0) + (turned ? col + item.nets.length - 1 - i : col + i)));
   // The signal should run from left to right, over enough of the board to leave some air.
-  const [before, after] = [stepsFrom(["IN"]), stepsFrom(["OUT"])];
-  const wide = Math.min(LAST - 4, items.reduce((n, item) => n + (item.spare ? 0 : width(item)), 0) * 2.2);
-  const along = before.map((n, net) => (after[net] === undefined ? undefined : (COLUMNS - wide) / 2 + (wide * n) / (n + after[net] || 1)));
+  const wide = Math.min(last - 4, items.reduce((n, item) => n + (item.spare ? 0 : width(item)), 0) * 2.2);
+  const way = Array.from({ length: netlist.nets }, (_, net) => (railOf(net) || !parts.some((p) => p.nets.includes(net)) ? undefined : stage.trunks[net]));
+  const ways = way.filter((w): w is number => w !== undefined);
+  const first = Math.min(...ways);
+  const share = Math.max(...ways) - first || 1;
+  const along = way.map((w) => (w === undefined ? undefined : (columns - wide) / 2 + (wide * (w - first)) / share));
+  const toBoard = (x: number) => (columns - wide) / 2 + wide * Math.max(0, Math.min(1, (x - first) / share));
+  /** Parts the schematic has one above the other. */
+  const stacked = parts.flatMap((p, i) => parts.slice(i + 1).flatMap((q) => {
+    const [a, b] = [stage.drawn[p.id], stage.drawn[q.id]];
+    if (!a || !b || Math.abs(a[0] - b[0]) >= 12 || Math.abs(a[1] - b[1]) <= 4) return [];
+    return [a[1] < b[1] ? [p.id, q.id] : [q.id, p.id]];
+  }));
+  /** How unlike the schematic a layout is. */
+  const unlike = (at: Record<string, string[]>) => {
+    const middle: Record<string, Point> = {};
+    parts.forEach(({ id }) => {
+      if (!at[id]) return;
+      const [a, b] = [placeOf(at[id][0]), placeOf(at[id][at[id].length - 1])];
+      middle[id] = [(a[0] + b[0]) / 2, (a[1] + b[1]) / 2];
+    });
+    const aside = parts.reduce((sum, { id }) => sum + (middle[id] && stage.drawn[id] && ways.length ? Math.abs(middle[id][0] - toBoard(stage.drawn[id][0])) : 0), 0);
+    const over = stacked.reduce((sum, [up, down]) => sum + (middle[up] && middle[down] ? Math.min(6, Math.max(0, middle[up][1] - middle[down][1] + 1)) : 0), 0);
+    return LEAN * aside + UPRIGHT * over;
+  };
   const fits = (spots: Spot[]) => {
     const taken: Record<number, number> = {};
     const chips = new Set<number>();
     return items.every((item, i) => {
-      if (spots[i].col < 2 || spots[i].col + width(item) - 1 > LAST - 1) return false;
+      if (spots[i].col < 2 || spots[i].col + width(item) - 1 > last - 1) return false;
       return under(item, spots[i]).every((strip, leg) => {
         // Two legs may share a strip if they're meant to be joined. That saves a wire.
-        if ((taken[strip] !== undefined && taken[strip] !== item.nets[leg]) || (isChip(item) && chips.has(strip))) return false;
+        if ((taken[strip] !== undefined && taken[strip] !== item.nets[leg]) || (onChip(item) && chips.has(strip))) return false;
         taken[strip] = item.nets[leg];
-        if (isChip(item)) chips.add(strip);
+        if (onChip(item)) chips.add(strip);
         return true;
       });
     });
@@ -192,18 +224,18 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
     const strips: number[][] = [];
     const feeds: [string, number][] = [];
     let cost = 0;
-    const holes = (strip: number) => (strip > 100 ? "jihgf" : "abcde").split("").map((r) => `${r}${strip % 100}`).filter((h) => !used.has(h));
+    const holes = (strip: number) => (strip > 1000 ? "jihgf" : "abcde").split("").map((r) => `${r}${strip % 1000}`).filter((h) => !used.has(h));
 
     items.forEach((item, i) => {
       const legsAt = under(item, spots[i]);
       if (item.part) {
         const { kind, id } = item.part;
-        const low = legsAt[0] > 100;
-        const rows = kind === "U" ? "e" : kind === "POT" ? (low ? "ji" : "ab") : low ? "fghi" : "edcb";
+        const low = legsAt[0] > 1000;
+        const rows = isChip(kind) ? "e" : kind === "POT" ? (low ? "ji" : "ab") : low ? "fghi" : "edcb";
         let best = Infinity;
         let chosen: Body | undefined;
         rows.split("").forEach((row, r) => {
-          const tryAt = legsAt.map((strip) => `${kind === "U" ? (strip > 100 ? "f" : "e") : row}${strip % 100}`);
+          const tryAt = legsAt.map((strip) => `${isChip(kind) ? (strip > 1000 ? "f" : "e") : row}${strip % 1000}`);
           if (tryAt.some((h) => used.has(h))) return;
           const body = bodyOf(kind, tryAt);
           const q = bodies.reduce((s, b) => s + clash(body, b), r);
@@ -219,7 +251,7 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       }
       legsAt.forEach((strip, leg) => {
         const net = item.nets[leg];
-        cost += PULL * Math.abs((strip % 100) - (along[net] ?? strip % 100));
+        cost += PULL * Math.abs((strip % 1000) - (along[net] ?? strip % 1000));
         const rail = railOf(net);
         if (rail) {
           if (!feeds.some(([, s]) => s === strip)) feeds.push([rail, strip]);
@@ -247,31 +279,12 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       return chosen.ends;
     };
     const railNear = (rail: string, strip: number) =>
-      [0, 1, -1, 2, -2, 3, -3].map((d) => `${strip > 100 ? "b" : "t"}${rail}${(strip % 100) + d}`).filter((h) => parseHole(h) && !used.has(h)).slice(0, 5);
+      [0, 1, -1, 2, -2, 3, -3].map((d) => `${rail === "v" ? "b+" : `${strip > 1000 && rail === "-" ? "b" : "t"}${rail}`}${(strip % 1000) + d}`).filter((h) => (parseHole(h)?.col ?? Infinity) <= COLUMNS && !used.has(h)).slice(0, 5);
     const wire = (pairs: [string[], string[]][]) => {
       const ends = lay("WIRE", pairs);
       if (ends) wires.push(ends);
     };
 
-    // The jacks take the strips nearest their own side.
-    outside.forEach((p) => {
-      const right = onRight(p);
-      at[p.id] = legs(p).map((net) => {
-        if (railOf(net)) return "";
-        const [hole] = strips[net].filter((s) => holes(s).length).sort((a, b) => (right ? (b % 100) - (a % 100) : (a % 100) - (b % 100))).map((s) => holes(s)[0]);
-        if (!hole) {
-          cost += STUCK;
-          return "";
-        }
-        used.add(hole);
-        if (isJack(p.kind)) {
-          const lead = cable(p, hole);
-          cost += bodies.reduce((s, b) => s + clash(lead, b), 0);
-          bodies.push(lead);
-        }
-        return hole;
-      });
-    });
     feeds.forEach(([rail, strip]) => wire([[holes(strip), railNear(rail, strip)]]));
     strips.forEach((all) => {
       const joined = [all[0]];
@@ -279,13 +292,15 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       while (rest.length) {
         let [from, to, least] = [0, 0, Infinity];
         joined.forEach((a, i) => rest.forEach((b, j) => {
-          const far = Math.abs((a % 100) - (b % 100)) + ((a > 100) === (b > 100) ? 0 : 5);
+          const far = Math.abs((a % 1000) - (b % 1000)) + ((a > 1000) === (b > 1000) ? 0 : 5);
           if (far < least) [from, to, least] = [i, j, far];
         }));
         wire([[holes(joined[from]), holes(rest[to])]]);
         joined.push(...rest.splice(to, 1));
       }
     });
+    /** Which rail a part between two of them goes to. */
+    const rowOf = (rail: string, other: string) => (rail === "v" ? "b+" : `${rail === "-" && other === "v" ? "b" : "t"}${rail}`);
     loose.forEach((p) => {
       const [a, b] = legs(p);
       const free = (net: number) => strips[net].map(holes);
@@ -293,7 +308,7 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       const ends = lay(
         p.kind,
         ra && rb
-          ? Array.from({ length: LAST - 3 }, (_, i) => [[`t${ra}${i + 2}`], [`t${rb}${i + 5}`]].map((hs) => hs.filter((h) => !used.has(h))) as [string[], string[]])
+          ? Array.from({ length: last - 3 }, (_, i) => [[`${rowOf(ra, rb)}${i + 2}`], [`${rowOf(rb, ra)}${i + (rowOf(ra, rb)[0] === rowOf(rb, ra)[0] ? 5 : 2)}`]].map((hs) => hs.filter((h) => !used.has(h))) as [string[], string[]])
           : ra
           ? strips[b].map((s) => [railNear(ra, s), holes(s)])
           : rb
@@ -303,45 +318,28 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       if (ends) at[p.id] = ends;
     });
 
-    // The bottom rails, if anything uses them, and whatever off the board goes to a rail.
-    const railHole = (rail: string, from: number, step: number) => {
-      let col = from;
-      while (used.has(`${rail}${col}`)) col += step;
-      const hole = `${rail}${col}`;
-      used.add(hole);
-      return parseHole(hole) ? hole : "";
-    };
-    const lower = (rail: string) => Array.from(used).some((h) => h.startsWith(`b${rail}`));
-    const end = Math.min(LAST, Math.max(...bodies.map((b) => Math.max(b.a[0], b.b[0])).filter((x) => x <= COLUMNS), 0) + 2);
-    ["-", "+"].filter(lower).forEach((rail, i) => {
-      let col = Math.min(COLUMNS, Math.ceil(end) + i);
-      while (used.has(`t${rail}${col}`) || used.has(`b${rail}${col}`)) col--;
-      wires.push([`t${rail}${col}`, `b${rail}${col}`]);
-      wires[wires.length - 1].forEach((h) => used.add(h));
-      cost += 15;
+    stage.spare.forEach((need, net) => {
+      const open = strips[net]?.reduce((n, s) => n + holes(s).length, 0) ?? need;
+      if (open < need) cost += STUCK;
     });
-    outside.forEach((p) => legs(p).forEach((net, i) => {
-      const rail = railOf(net);
-      if (!rail) return;
-      const right = onRight(p);
-      at[p.id][i] = railHole(`${p.kind !== "BAT" && lower(rail) ? "b" : "t"}${rail}`, right ? COLUMNS : 1, right ? -1 : 1);
-    }));
-    return { cost, at, wires };
+
+    return { cost: cost + unlike(at), at, wires };
   };
 
   // Start with everything in a row, in the order the signal reaches it.
-  const reach = (item: Item) => Math.min(...item.nets.map((n) => before[n] ?? 99));
+  const reach = (item: Item) => Math.min(...item.nets.map((n) => way[n] ?? Infinity));
   const next = [2, 2];
   let spots: Spot[] = [];
-  items.map((_, i) => i).sort((a, b) => reach(items[a]) - reach(items[b])).forEach((i) => {
+  items.map((_, i) => i).sort((a, b) => (reach(items[a]) > reach(items[b]) ? 1 : -1)).forEach((i) => {
     if (items[i].spare) return void (spots[i] = { low: false, col: 2, turned: false, parked: true });
     const low = next[1] < next[0];
-    const col = isChip(items[i]) ? Math.max(...next) : next[low ? 1 : 0];
+    const col = onChip(items[i]) ? Math.max(...next) : next[low ? 1 : 0];
     spots[i] = { low, col, turned: false };
-    if (isChip(items[i])) next.fill(col + 4);
+    if (onChip(items[i])) next.fill(col + width(items[i]));
     else next[low ? 1 : 0] = col + width(items[i]);
   });
-  if (!items.length || !fits(spots)) return null;
+  if (!items.length) return build([]);
+  if (!fits(spots)) return columns < COLUMNS ? layOut(circuit, ms, seed, stage, columns + 10) : null;
 
   let cost = build(spots).cost;
   let best = { spots, cost };
@@ -355,7 +353,7 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
     const what = random();
     if (items[i].spare && what < 0.5) {
       s.parked = !s.parked;
-      s.col = Math.round(along[items[i].nets[0]] ?? LAST / 2) + pick(13) - 6;
+      s.col = Math.round(along[items[i].nets[0]] ?? last / 2) + pick(13) - 6;
     } else if (what < 0.4) s.col += pick(9) - 4;
     else if (what < 0.52) {
       s.low = !s.low;
@@ -365,12 +363,12 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
       const o = tried[pick(items.length)];
       [s.col, o.col, s.low, o.low] = [o.col, s.col, o.low, s.low];
     } else if (what < 0.93) {
-      const from = 2 + pick(LAST);
+      const from = 2 + pick(last);
       const by = random() < 0.5 ? 1 : -1;
       tried.filter((t) => t.col >= from).forEach((t) => (t.col += by));
     } else {
       s.low = random() < 0.5;
-      s.col = 2 + pick(LAST);
+      s.col = 2 + pick(last);
     }
     if (!fits(tried)) continue;
     const now = build(tried).cost;
@@ -380,12 +378,5 @@ export function tidy(circuit: Circuit, ms: number, seed = 1): Part[] | null {
     if (cost < best.cost) best = { spots, cost };
   }
 
-  const { at, wires } = build(best.spots);
-  const others = circuit.parts.filter((p) => p.kind !== "WIRE");
-  if (others.some((p) => at[p.id]?.length !== p.at.length || !at[p.id].every(parseHole))) return null;
-  const laid: Part[] = [...others.map((p) => ({ ...p, at: at[p.id] })), ...wires.map((ends, i): Part => ({ id: `W${i + 1}`, kind: "WIRE", at: ends }))];
-  // Never hand back a different circuit, however it came about.
-  const same = buildNetlist({ ...circuit, parts: laid }).parts.every((p, i) => p.nets.every((n, pin) => n === parts[i].nets[pin]));
-  const holes = laid.flatMap((p) => p.at);
-  return same && new Set(holes).size === holes.length && tangle(laid) < tangle(circuit.parts) ? laid : null;
+  return build(best.spots);
 }

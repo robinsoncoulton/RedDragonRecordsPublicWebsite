@@ -9,7 +9,7 @@ import { isFree, parseHole } from "./netlist";
 import type { Problem } from "./check";
 import type { Section } from "./sections";
 import { SHEETS } from "./library";
-import { Circuit, KINDS, MODELS, Part, aboutModel, formatValue, groupOf, parseValue, pinInfo, pinOrder, stockSteps, stockValue } from "./parts";
+import { Circuit, KINDS, MODELS, Part, aboutModel, firstHalf, formatValue, groupOf, parseValue, pinInfo, pinOrder, stockSteps, stockValue, isChip } from "./parts";
 import { Quiet, control } from "./styles";
 
 /** `sweeping`: one of many small changes from a drag, undone together. */
@@ -186,24 +186,6 @@ const Sweep: React.FC<{ part: Part; original: number; label: string; onChange: C
   );
 };
 
-/** The pedal's front panel: every knob and switch in the circuit. */
-export const Knobs: React.FC<{ title?: string; parts: Part[]; onChange: Change }> = ({ title = "Knobs", parts, onChange }) => {
-  const { theme } = useTheme();
-  const controls = parts.filter((p) => p.kind === "POT" || p.kind === "SW");
-  if (!controls.length) return null;
-  return (
-    <Fields theme={theme}>
-      <h2>{title}</h2>
-      {controls.map((p) => (
-        <label key={p.id}>
-          {p.name || p.id}
-          {p.kind === "POT" ? <Turn part={p} onChange={onChange} /> : <SwitchSelect part={p} onChange={onChange} />}
-        </label>
-      ))}
-    </Fields>
-  );
-};
-
 /** The stages the pedal is made of. Pointing at one shows it by itself; clicking keeps it that way. */
 export const Sections: React.FC<{ sections: Section[]; shown: Section | undefined; pinned: string | null; onPoint: (name: string | null) => void; onPin: (name: string | null) => void }> = ({ sections, shown, pinned, onPoint, onPin }) => {
   const { theme } = useTheme();
@@ -323,13 +305,17 @@ export const Inspector: React.FC<{
                 parse={(t: string) => t.trim().slice(0, 30)}
                 onAccept={(name) => onChange(part.id, { name })}
               />
-              <label>
-                Position
-                {part.kind === "POT" ? <Turn part={part} onChange={onChange} /> : <SwitchSelect part={part} onChange={onChange} />}
-              </label>
+              {firstHalf(part, circuit.parts) ? (
+                <p>{part.kind === "POT" ? "The other half of a dual pot. It turns" : "The other half of a two-pole switch. It moves"} with {part.id.slice(0, -1)}.</p>
+              ) : (
+                <label>
+                  Position
+                  {part.kind === "POT" ? <Turn part={part} onChange={onChange} /> : <SwitchSelect part={part} onChange={onChange} />}
+                </label>
+              )}
             </>
           )}
-          {["Q", "J", "M", "U"].includes(part.kind) && (
+          {["Q", "J", "M", "U", "PT"].includes(part.kind) && (
             <Meta theme={theme}>
               {SHEETS[part.model!] ? (
                 <>Pin order checked against <a href={SHEETS[part.model!]} target="_blank" rel="noreferrer">this datasheet</a>. Other makers' can differ.</>
@@ -339,14 +325,14 @@ export const Inspector: React.FC<{
             </Meta>
           )}
           <details>
-          <summary>{part.kind === "U" ? "Pins" : "Legs"} and holes</summary>
+          <summary>{isChip(part.kind) ? "Pins" : "Legs"} and holes</summary>
           {part.at.map((hole, i) => {
             const { name, about } = pins[order[i]];
             const plain = name === "a" || name === "b";
             return (
               <div key={`${part.id}:${i}`}>
                 <Checked
-                  label={plain ? `End ${i + 1}` : part.kind === "U" ? `Pin ${i + 1}` : part.kind === "POT" && order[i] !== 1 ? `Lug ${name}` : name}
+                  label={plain ? `End ${i + 1}` : isChip(part.kind) ? `Pin ${i + 1}` : part.kind === "POT" && order[i] !== 1 ? `Lug ${name}` : name}
                   text={hole}
                   parse={(t: string) => {
                     const next = part.at.map((h, j) => (j === i ? t.trim().toLowerCase() : h));
@@ -354,13 +340,13 @@ export const Inspector: React.FC<{
                   }}
                   onAccept={(at) => onChange(part.id, { at })}
                 />
-                {!plain && <p>{part.kind === "U" ? <><strong>{name}</strong> · {about}</> : about}</p>}
+                {!plain && <p>{isChip(part.kind) ? <><strong>{name}</strong> · {about}</> : about}</p>}
               </div>
             );
           })}
           </details>
           <nav aria-label={part.id}>
-            {part.at.length > 1 && part.kind !== "WIRE" && part.kind !== "U" && (
+            {part.at.length > 1 && part.kind !== "WIRE" && !isChip(part.kind) && (
               <Quiet theme={theme} type="button" onClick={() => onChange(part.id, { at: [...part.at].reverse() })}>Turn round</Quiet>
             )}
             <Quiet theme={theme} type="button" onClick={() => onRemove(part.id)}>Remove</Quiet>

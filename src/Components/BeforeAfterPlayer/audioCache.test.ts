@@ -46,3 +46,15 @@ test("never caches a failed response", async () => {
   await expect(fetchAudio("/versions/b/stream")).rejects.toThrow("403");
   expect(store.size).toBe(0);
 });
+
+test("keeps parts of a file apart from each other and from the whole", async () => {
+  const fetchMock = jest.fn(async (_: string, init: RequestInit) => new FakeResponse(bytes(init.headers ? 1 : 2), init.headers ? 206 : 200));
+  (global as any).fetch = fetchMock;
+  const part = async (range?: string) => new Uint8Array(await fetchAudio("/files/c/stream", "include", range))[0];
+  for (let i = 0; i < 2; i++) {
+    expect([await part("bytes=0-2"), await part("bytes=3-5"), await part()]).toEqual([1, 1, 2]);
+    await flush();
+  }
+  expect(fetchMock).toHaveBeenCalledTimes(3);
+  expect(fetchMock.mock.calls[0][1].headers).toEqual({ Range: "bytes=0-2" });
+});

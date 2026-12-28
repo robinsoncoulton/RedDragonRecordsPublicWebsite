@@ -9,7 +9,7 @@ import { pinName } from "./check";
 import { FREQUENCIES, Point, QUIET, Specs, band, decibels } from "./measure";
 import type { Job, Result } from "./measure.worker";
 import { Netlist, plusRails } from "./netlist";
-import { KINDS, formatValue } from "./parts";
+import { KINDS, formatValue, firstHalf, isChip } from "./parts";
 import { csvBlob, saveFile } from "./PartsList";
 import { PedalPlayer, SAMPLE_RATE } from "./player";
 import { Quiet, control } from "./styles";
@@ -300,7 +300,7 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
             {part && (
               <select aria-label="Pin to probe" value={probe.pin} onChange={(e) => setProbe({ ...probe, pin: Number(e.target.value) })}>
                 {part.nets.map((_, pin) => (
-                  <option key={pin} value={pin}>{part.kind === "U" ? pinName(part, pin) : KINDS[part.kind].pins[pin]}</option>
+                  <option key={pin} value={pin}>{isChip(part.kind) ? pinName(part, pin) : KINDS[part.kind].pins[pin]}</option>
                 ))}
               </select>
             )}
@@ -370,7 +370,7 @@ const Response: React.FC<{ name: string; netlist: Netlist; level: number; moves:
   const [specs, setSpecs] = React.useState<Specs | null>(null);
   const [state, setState] = React.useState<"busy" | "done" | "failed">("busy");
   const [at, setAt] = React.useState<number | null>(null);
-  const knobs = netlist.parts.filter((p) => p.kind === "POT");
+  const knobs = netlist.parts.filter((p) => p.kind === "POT" && !firstHalf(p, netlist.parts));
   const turning = knobs.find((p) => p.id === knob);
   const complete = netlist.parts.some((p) => p.kind === "IN") && netlist.parts.some((p) => p.kind === "OUT");
 
@@ -380,7 +380,7 @@ const Response: React.FC<{ name: string; netlist: Netlist; level: number; moves:
     setState("busy");
     // Wait for a knob to stop turning.
     const wait = setTimeout(() => {
-      const turned = (pos: number): Netlist => ({ ...netlist, parts: netlist.parts.map((p) => (p.id === knob ? { ...p, pos } : p)) });
+      const turned = (pos: number): Netlist => ({ ...netlist, parts: netlist.parts.map((p) => (p.id === knob || firstHalf(p, netlist.parts)?.id === knob ? { ...p, pos } : p)) });
       const label = netlist.parts.find((p) => p.id === knob)?.name || knob;
       const lines = knob
         ? [["fully down", 0], ["halfway", 0.5], ["fully up", 1]].map(([text, pos]) => ({ name: `${label} ${text}`, netlist: turned(Number(pos)), volts: QUIET }))
@@ -429,7 +429,7 @@ const Response: React.FC<{ name: string; netlist: Netlist; level: number; moves:
     ...(specs?.input ? [["Input impedance", specs.input > 2e7 ? "over 20 MΩ" : formatValue(Number(specs.input.toPrecision(2)), "Ω")] as [string, string]] : []),
     ...(specs?.output ? [["Output impedance", formatValue(Number(specs.output.toPrecision(2)), "Ω")] as [string, string]] : []),
     ...(specs ? [["Starts to distort (1%)", specs.distorts ? `${formatValue(Number(specs.distorts.toPrecision(2)), "V")} of guitar` : "Not below 3 V"] as [string, string]] : []),
-    ...(amps ? [[netlist.parts.some((p) => p.kind === "U") ? "Current draw, plus what the chips use" : "Current draw", formatValue(amps, "A")] as [string, string]] : []),
+    ...(amps ? [[netlist.parts.some((p) => isChip(p.kind)) ? "Current draw, plus what the chips use" : "Current draw", formatValue(amps, "A")] as [string, string]] : []),
   ];
 
   const picture = () => {

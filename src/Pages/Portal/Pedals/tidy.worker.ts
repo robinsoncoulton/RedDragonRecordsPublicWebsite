@@ -1,16 +1,19 @@
 /* eslint-disable no-restricted-globals */
-// One go at tidying a board, off the main thread so the page and the sound carry on.
+// One go at laying a board out, off the main thread so the page and the sound carry on.
 
-import { Circuit, Part } from "./parts";
-import { tangle, tidy } from "./tidy";
+import { arrange, astray } from "./arrange";
+import type { Part } from "./parts";
+import { tangle } from "./tidy";
 
-export type Tidied = { parts: Part[]; tangle: number } | null;
+/** `score`: how hard the board is to read, and how unlike the schematic. Lower is better. */
+export type Tidied = { parts: Part[]; score: number } | null;
 
 const scope = self as unknown as {
-  onmessage: (e: MessageEvent<{ circuit: Circuit; ms: number; seed: number }>) => void;
+  onmessage: (e: MessageEvent<{ parts: Part[]; ms: number; seed: number }>) => void;
   postMessage: (message: Tidied) => void;
 };
-scope.onmessage = ({ data: { circuit, ms, seed } }) => {
-  const parts = tidy(circuit, ms, seed);
-  scope.postMessage(parts && { parts, tangle: tangle(parts) });
+scope.onmessage = ({ data }) => {
+  const parts = arrange(data.parts, data.ms, data.seed);
+  const { across, down } = astray(parts);
+  scope.postMessage({ parts, score: tangle(parts) * (1 + 2 * across + down) });
 };

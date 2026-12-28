@@ -2,7 +2,7 @@ import { Sim } from "./engine";
 import { Netlist, buildNetlist } from "./netlist";
 import { Kind, Part, Plugged } from "./parts";
 import { PRESETS } from "./presets";
-import { Rig, planRig } from "./rig";
+import { Rig, knobsFrom, onlyTurned, planRig } from "./rig";
 
 const RATE = 48000;
 const find = (from: string) => PRESETS.find((p) => `preset:${p.name}` === from);
@@ -156,4 +156,21 @@ describe("the parallel mixer", () => {
   it("doesn't howl with a RAT in a loop", () => {
     expect(rms(mix([1, 1, 0], [plug("ProCo RAT"), []], 0))).toBeLessThan(1e-3);
   });
+});
+
+it("leaves knobs alone when a board is put back", () => {
+  const chain = (...knobs: number[]): Plugged[] => knobs.map((k) => ({ from: "preset:ProCo RAT", knobs: { VR1: k } }));
+  const board = (value: number, pos: number, pedals: Plugged[]): Part[] => [
+    { id: "R1", kind: "R", value, at: ["a1", "a5"] },
+    { id: "VR1", kind: "POT", value: 1e5, pos, at: ["a7", "a8", "a9"] },
+    { id: "IN1", kind: "IN", pedals, at: ["a1", "t-1"] },
+  ];
+  const [before, now] = [board(100, 0.2, chain(0.1, 0.2)), board(470, 0.9, chain(0.7, 0.8))];
+  expect(knobsFrom(now, before)).toEqual(board(100, 0.9, chain(0.7, 0.8)));
+  // A pedal or pot that isn't there now comes back as it was.
+  expect(knobsFrom([], before)).toEqual(before);
+  expect(knobsFrom(board(470, 0.9, []), before)).toEqual(board(100, 0.9, chain(0.1, 0.2)));
+  expect(onlyTurned(before, board(100, 0.9, chain(0.7, 0.8)))).toBe(true);
+  expect(onlyTurned(before, now)).toBe(false);
+  expect(onlyTurned(before, board(100, 0.2, chain(0.1)))).toBe(false);
 });

@@ -2,7 +2,7 @@ import { BLOCKS, addBlock } from "./blocks";
 import { checkCircuit } from "./check";
 import { Sim } from "./engine";
 import { drawSchematic } from "./layout";
-import { buildNetlist, isFree, plusRails } from "./netlist";
+import { columnsOf, buildNetlist, isFree, plusRails } from "./netlist";
 import { Circuit, Part } from "./parts";
 import { BLANK, PRESETS } from "./presets";
 
@@ -111,6 +111,8 @@ it("takes an adapter's hum down to about a seventh", () => {
 });
 
 it("says why when a block can't go in", () => {
-  expect(() => build(Array(12).fill("Clean boost"))).toThrow(/no room.*9 empty columns/);
+  expect(columnsOf(build(["Clean boost"]).parts)).toBe(63);
+  expect(columnsOf(build(Array(12).fill("Clean boost")).parts)).toBeGreaterThan(63);
+  expect(() => build(Array(120).fill("Clean boost"))).toThrow(/no room.*9 empty columns/);
   expect(() => build(["Volume knob"], { ...BLANK, parts: BLANK.parts.slice(1) })).toThrow(/top rails/);
 });

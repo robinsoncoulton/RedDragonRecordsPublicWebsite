@@ -1,11 +1,14 @@
 // Guitar recordings to feed the pedals: the DI tracks of published multitracks, or a file from disk.
 
+import { fetchAudio } from "../../../Components/BeforeAfterPlayer/audioCache";
 import { MultitrackManifest, MultitrackTrack, fileStreamUrl } from "../../../Api/portal";
 
 /** Whole chunks of a DI to loop (6 s each). */
 const CHUNKS = 4;
 
-export const diTracks = (manifest: MultitrackManifest) => manifest.tracks.filter((t) => /\bDI\b/i.test(t.name));
+/** What's needed of a song to play its DIs ("DI" as a word of its own in the track's name or group), small enough to remember. */
+export type Dis = Pick<MultitrackManifest, "proxy" | "tracks">;
+export const disOf = ({ proxy, tracks }: MultitrackManifest): Dis => ({ proxy, tracks: tracks.filter((t) => /\bDI\b/i.test(`${t.group} ${t.name}`)) });
 
 /** First of the `count` consecutive chunks where the track plays loudest, so the loop isn't silence. */
 export function loudestStart(peaks: ArrayLike<number>, peaksPerChunk: number, chunks: number, count: number): number {
@@ -27,7 +30,7 @@ function normalise(samples: Float32Array): Float32Array {
   return peak > 0 ? samples.map((x) => x / peak) : samples;
 }
 
-export async function loadDi(ctx: AudioContext, { proxy }: MultitrackManifest, track: MultitrackTrack): Promise<Float32Array> {
+export async function loadDi(ctx: AudioContext, { proxy }: Dis, track: MultitrackTrack): Promise<Float32Array> {
   const total = track.chunks.length - 1;
   const count = Math.min(CHUNKS, total);
   const peaks = atob(track.peaks).split("").map((c) => c.charCodeAt(0));
@@ -35,12 +38,8 @@ export async function loadDi(ctx: AudioContext, { proxy }: MultitrackManifest, t
   const pieces = await Promise.all(
     Array.from({ length: count }, async (_, i) => {
       const k = first + i;
-      const res = await fetch(fileStreamUrl(track.assetId), {
-        credentials: "include",
-        headers: { Range: `bytes=${track.chunks[k]}-${track.chunks[k + 1] - 1}` },
-      });
-      if (!res.ok) throw new Error(`Couldn't load the DI (${res.status})`);
-      const audio = (await ctx.decodeAudioData(await res.arrayBuffer())).getChannelData(0);
+      const data = await fetchAudio(fileStreamUrl(track.assetId), "include", `bytes=${track.chunks[k]}-${track.chunks[k + 1] - 1}`);
+      const audio = (await ctx.decodeAudioData(data)).getChannelData(0);
       // Each chunk starts with encoder warm-up; count back from the end, as browsers differ in how much they trim.
       const frames = Math.min(proxy.chunkFrames, proxy.frames - k * proxy.chunkFrames);
       return audio.subarray(Math.max(0, audio.length - frames));

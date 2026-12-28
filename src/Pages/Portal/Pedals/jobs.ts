@@ -2,7 +2,7 @@
 // It looks for the standard building blocks of pedals and says nothing when it doesn't recognise one.
 
 import type { Readings } from "./engine";
-import { BJTS, CHIPS, JFETS, OPAMPS, isDual } from "./library";
+import { CHIPS, OPAMPS, isDual, isP } from "./library";
 import { Netlist, NetPart, plusRails } from "./netlist";
 import { formatValue, taper } from "./parts";
 
@@ -140,7 +140,7 @@ export function jobOf(id: string, netlist: Netlist, rest: Pick<Readings, "nets">
 
   /** Transistors with the given pin (0 collector/drain, 1 base/gate, 2 emitter/source) at a net. */
   const pinAt = (net: number, pin: number) => at(net, part).filter((p) => PIN[p.kind] && p.nets[pin] === net);
-  const upsideDown = (p: NetPart) => !!(BJTS[p.model ?? ""]?.pnp || JFETS[p.model ?? ""]?.p);
+  const upsideDown = (p: NetPart) => isP(p.model);
   /** Its signal comes out of the emitter or source, because the other end is held still. */
   const isFollower = (p: NetPart) => isQuiet(p.nets[0]) && !isQuiet(p.nets[2]);
   const clippers = (net: number) => parts.filter((p) => p.kind === "D" && p !== part && p.nets.includes(net) && p.nets.some(isQuiet));
@@ -404,8 +404,11 @@ export function jobOf(id: string, netlist: Netlist, rest: Pick<Readings, "nets">
     case "J":
     case "M":
       return transistorJob();
+    case "PT":
     case "U": {
       const chip = CHIPS[part.model ?? ""];
+      if (chip?.type === "echo") return "Plays the sound back a moment later. Some of what comes out goes back in, so each echo makes another, quieter one. The resistance from pin 6 to ground sets how long it waits.";
+      if (chip?.line && chip.line.stages > 1024) return "Holds the signal back for up to about a third of a second. Some of what comes out goes back in, so each echo makes another, quieter one.";
       if (chip?.type === "bbd") return "Holds the signal back by a few thousandths of a second. Mixed with the undelayed sound, a delay that keeps changing makes chorus, or flanging when it's shorter.";
       if (chip?.type === "clock") return "Drives the delay chip. The faster it ticks, the shorter the delay, so whatever feeds its pin 7 is what makes the sound move.";
       if (chip) return "Amplifies by an amount set by the current into its pin 5, so follow that pin back to see what controls it.";

@@ -21,24 +21,23 @@ export class ApiError extends Error {
   }
 }
 
-async function api<T>(
-  path: string,
-  json?: unknown,
-  method = json === undefined ? "GET" : "POST"
-): Promise<T> {
+async function request(path: string, json?: unknown, method = json === undefined ? "GET" : "POST", signal?: AbortSignal): Promise<Response> {
   const res = await fetch(`${API_URL}${path}`, {
     credentials: "include",
     method,
     headers: json === undefined ? undefined : { "Content-Type": "application/json" },
     body: json === undefined ? undefined : JSON.stringify(json),
+    signal,
   });
-  const body = await res.json().catch(() => null);
   if (!res.ok) {
-    const e = body?.error ?? {};
+    const e = (await res.json().catch(() => null))?.error ?? {};
     throw new ApiError(res.status, e.code ?? "UNKNOWN", e.message ?? res.statusText);
   }
-  return body as T;
+  return res;
 }
+
+const api = async <T>(path: string, json?: unknown, method?: string): Promise<T> =>
+  (await request(path, json, method)).json().catch(() => null);
 
 /** Follows ?page= until every row is loaded (the API caps pageSize at 100). */
 async function allPages<T>(path: string): Promise<T[]> {
@@ -395,6 +394,27 @@ export interface SavedPedal {
   parts: Part[];
 }
 
+export interface PedalAnswer {
+  reply: string;
+  /** Changes to the board, in order. */
+  steps: {
+    do: "change" | "add" | "remove" | "move" | "wire" | "arrange";
+    part: string;
+    kind: string | null;
+    value: string | null;
+    model: string | null;
+    /** 0–100. */
+    knob: number | null;
+    /** What a knob or switch added does. */
+    name: string | null;
+    /** What each pin joins, by the names in the circuit it was sent. */
+    joins: string[] | null;
+    why: string;
+  }[];
+  /** Dollars. */
+  cost: number;
+}
+
 export const pedals = {
   /** A–Z. */
   list: async () => (await api<{ data: SavedPedal[] }>("/pedals")).data,
@@ -402,4 +422,22 @@ export const pedals = {
   update: async (id: string, pedal: { name: string; parts: Part[] }) =>
     (await api<{ data: SavedPedal }>(`/pedals/${id}`, pedal, "PUT")).data,
   delete: (id: string) => api<null>(`/pedals/${id}`, undefined, "DELETE"),
+  /** `circuit` as brief.ts writes it; `messages` oldest first, ending with the question. `onText` gets the reply bit by bit. */
+  ask: async (circuit: string, messages: { role: "user" | "assistant"; text: string }[], onText: (text: string) => void, signal: AbortSignal): Promise<PedalAnswer> => {
+    const reader = (await request("/pedals/ask", { circuit, messages }, "POST", signal)).body!.getReader();
+    const decoder = new TextDecoder();
+    let rest = "";
+    for (;;) {
+      const { done, value } = await reader.read();
+      if (done) throw new ApiError(502, "ASSISTANT_FAILED", "The answer was cut off. Try again in a moment.");
+      const events = (rest + decoder.decode(value, { stream: true })).split("\n\n");
+      rest = events.pop()!;
+      for (const event of events) {
+        const data: { text?: string; answer?: PedalAnswer; error?: string } = JSON.parse(event.slice("data: ".length));
+        if (data.error) throw new ApiError(502, "ASSISTANT_FAILED", data.error);
+        if (data.answer) return data.answer;
+        if (data.text) onText(data.text);
+      }
+    }
+  },
 };

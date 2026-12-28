@@ -6,12 +6,14 @@ import { designTokens } from "../../../DesignSystem";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
-import { MultitrackManifest, MultitrackSession, SavedPedal, pedals, sessions } from "../../../Api/portal";
+import { remember, rememberedThenFresh } from "../../../Api/remembered";
+import { MultitrackSession, SavedPedal, pedals, sessions } from "../../../Api/portal";
 import { FormStatus } from "../../Join/styles";
 import { Shell } from "../../Login/styles";
 import { ActionButton, Meta } from "../IndexList";
+import { Ask, SIDEBAR } from "./Ask";
 import { BLOCKS, Block, addBlock } from "./blocks";
-import { Board, Hover, SURFACES, Surface } from "./Board";
+import { Board, PartIcon, Hover, SURFACES, Surface } from "./Board";
 import { Guide } from "./Guide";
 import { checkCircuit } from "./check";
 import { Learn } from "./Learn";
@@ -21,17 +23,19 @@ import { jobOf } from "./jobs";
 import type { Layout } from "./layout";
 import { Menu } from "./Menu";
 import { EXAMPLES, Pedalboard } from "./Pedalboard";
-import { planRig } from "./rig";
-import { Checks, Inspector, Knobs, Sections } from "./Inspector";
+import { planRig, knobsFrom, onlyTurned } from "./rig";
+import { Chassis } from "./Chassis";
+import { Checks, Inspector, Sections } from "./Inspector";
 import { sectionsOf } from "./sections";
 import type { Tidied } from "./tidy.worker";
 import { Monitor } from "./Monitor";
 import { PartsList } from "./PartsList";
 import { Readout, useReadings, useResting } from "./Readout";
-import { Schematic } from "./Schematic";
-import { diTracks, loadDi, loadFile } from "./guitar";
-import { buildSteps } from "./steps";
-import { HEATS, HeatKind, heatOf, legend } from "./heat";
+import { Schematic, SymbolIcon } from "./Schematic";
+import { describeSignal } from "./signal";
+import { Dis, disOf, loadDi, loadFile } from "./guitar";
+import { addedPart, buildSteps } from "./steps";
+import { HEATS, HeatKind, glowOf, heatOf, legend } from "./heat";
 import { buildNetlist, swapModel } from "./netlist";
 import { Circuit, KINDS, Kind, Part, nextId, shoppingList } from "./parts";
 import { PedalPlayer, SAMPLE_RATE } from "./player";
@@ -43,14 +47,27 @@ const PLACES: [string, string] = ["Workshop", "Learn"];
 const VIEWS: [string, string] = ["Board", "Schematic"];
 const BOTH = "Side by side";
 /** Room for both views at a readable size; laptops switch between them. */
-const WIDE = "(min-width: 1800px)";
+const WIDE = 1800;
 /** Room for the parts list on the same row too. */
-const ULTRAWIDE = "(min-width: 2500px)";
-const PALETTE: Kind[] = ["WIRE", "R", "C", "POT", "D", "Q", "J", "M", "U", "OPTO", "L", "SW", "IN", "OUT", "SEND", "RET", "BAT"];
+const ULTRAWIDE = 2500;
+/** `$taken`: how much of the window the sidebar has. */
+const atLeast = (px: number) => ({ $taken }: { $taken: number }) => `(min-width: ${px + $taken}px)`;
+const PALETTE: Kind[] = ["WIRE", "R", "C", "POT", "D", "Q", "J", "M", "U", "PT", "OPTO", "L", "SW", "IN", "OUT", "SEND", "RET", "BAT"];
 const HISTORY = 100;
 /** Reports kept for the readings' bounds: about a second's worth. */
 const REPORTS = 24;
 const NONE: FromWorker[] = [];
+const FIRST = `preset:${PRESETS[0].name}`;
+const OPEN_LESSON = "pedal-lesson-open";
+/** The lesson this tab had open, so a reload comes back to it. */
+const lastLesson = () => {
+  try {
+    const id = sessionStorage.getItem(OPEN_LESSON);
+    return LESSONS.find((l) => l.id === id);
+  } catch {
+    return undefined;
+  }
+};
 // shortcut: remembered by this browser only; save it with the account once lessons are done on more than one computer.
 const DONE = "pedal-lessons";
 const loadDone = (): string[] => {
@@ -61,8 +78,14 @@ const loadDone = (): string[] => {
   }
 };
 
+/** A part as it comes, before anything is changed. */
+const fresh = (kind: Kind, id: string, at: string[]): Part => {
+  const { value, model } = KINDS[kind];
+  return { id, kind, at, ...(value !== undefined && { value }), ...(model && { model }), ...(kind === "POT" && { pos: 0.5 }) };
+};
+
 /** Shorter than the library's names, so the row of them stays short. */
-const SHORT: Partial<Record<Kind, string>> = { POT: "Pot", Q: "Transistor", OPTO: "Opto", IN: "In", OUT: "Out" };
+const SHORT: Partial<Record<Kind, string>> = { POT: "Pot", Q: "Transistor", PT: "Echo", OPTO: "Opto", IN: "In", OUT: "Out" };
 
 const Row = styled.div<ThemedElementProps>`
   position: relative;
@@ -97,12 +120,19 @@ const Row = styled.div<ThemedElementProps>`
     width: 6rem;
   }
 `;
+/** Controls that wrap to the next line as one. */
+const Together = styled.div`
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: inherit;
+`;
 /** Pushes what follows to the far end of a row. */
 const Spring = styled.i`
   flex: 1;
 `;
 
-const Bench = styled.div`
+const Bench = styled.div<{ $taken: number }>`
   display: grid;
   grid-template: "main side" auto "list side" 1fr / minmax(0, 1fr) 17rem;
   gap: ${designTokens.spacing.lg};
@@ -118,16 +148,16 @@ const Bench = styled.div`
   > :nth-child(3) {
     grid-area: list;
   }
-  @media ${ULTRAWIDE} {
+  @media ${atLeast(ULTRAWIDE)} {
     grid-template: "main side list" auto / minmax(0, 1fr) 19rem 28rem;
   }
-  @media (max-width: 1000px) {
+  @media (max-width: ${({ $taken }) => 1000 + $taken}px) {
     grid-template: "main" auto "side" auto "list" auto / minmax(0, 1fr);
   }
 `;
 
 /** Stays in view beside the drawings, clear of the site's header. */
-const Side = styled.aside<ThemedElementProps>`
+const Side = styled.aside<ThemedElementProps & { $taken: number }>`
   display: grid;
   gap: ${designTokens.spacing.lg};
   box-sizing: border-box;
@@ -136,7 +166,7 @@ const Side = styled.aside<ThemedElementProps>`
   border-radius: ${designTokens.radius.md};
   background: ${({ theme }) => getColors(theme).surface};
 
-  @media (min-width: 1001px) {
+  @media ${atLeast(1001)} {
     position: sticky;
     top: 6.5rem;
     max-height: calc(100vh - 7.5rem);
@@ -144,37 +174,77 @@ const Side = styled.aside<ThemedElementProps>`
   }
 `;
 
+/** Both drawings in boxes of the same size. */
 const Views = styled.div`
   display: grid;
   grid-auto-flow: column;
   grid-auto-columns: minmax(0, 1fr);
   gap: ${designTokens.spacing.lg};
-  align-items: start;
   /* Clear of the fixed header and the fade at the bottom. */
   scroll-margin: 7rem 0;
-
-  /* Schematics are longer than the board. */
-  @media ${ULTRAWIDE} {
-    grid-auto-columns: minmax(0, 1fr) minmax(0, 1.3fr);
-  }
 `;
 
+/** A bar of same-sized buttons, each a picture over a name. */
 const Palette = styled.div<ThemedElementProps>`
-  display: flex;
-  flex-wrap: wrap;
-  align-items: center;
-  gap: ${designTokens.spacing.xs};
+  position: relative;
+  display: grid;
+  /* The most that fits every button in one row on a 1512px laptop. */
+  grid-template-columns: repeat(auto-fill, minmax(3.75rem, 1fr));
   margin-bottom: ${designTokens.spacing.sm};
-  font-size: ${designTokens.fontSize.sm};
+  padding: 1px;
+  background: ${({ theme }) => getColors(theme).surface};
+  border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
+  border-radius: ${designTokens.radius.md};
 
   select {
     ${control}
   }
-  button {
-    padding: ${designTokens.spacing.xxs} ${designTokens.spacing.sm};
-    font-size: ${designTokens.fontSize.xs};
+  > button,
+  > details > summary {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: space-between;
+    box-sizing: border-box;
+    width: 100%;
+    height: 100%;
+    min-height: 5.5rem;
+    padding: ${designTokens.spacing.xs} 0;
+    font-size: 0.6875rem;
+    line-height: 1.3;
+    text-align: center;
+    border-color: transparent;
+  }
+  > button > span,
+  > details > summary > span {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: ${designTokens.spacing.xxs};
+  }
+  > button svg,
+  > details > summary svg {
+    width: 2.25rem;
+    height: 1.875rem;
+  }
+  > details > summary::after {
+    content: none;
   }
 `;
+/** The parts a lesson hands out: wider, as their names have values in them. */
+const Kit = styled(Palette)`
+  grid-template-columns: repeat(auto-fill, minmax(7.5rem, 1fr));
+
+  > button {
+    padding: ${designTokens.spacing.xs};
+    white-space: normal;
+  }
+`;
+const Tool: React.FC<{ d: string }> = ({ d }) => (
+  <svg viewBox="0 0 24 20" aria-hidden fill="none" stroke="currentColor" strokeWidth={1.1} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
+);
 
 const Blocks = styled.ul<ThemedElementProps>`
   display: grid;
@@ -193,8 +263,12 @@ const Blocks = styled.ul<ThemedElementProps>`
 `;
 
 const Sheet = styled.div<ThemedElementProps>`
+  /* As tall as fits under the controls, so the whole drawing is in view. */
+  --tall: max(24rem, calc(100vh - 32rem));
+  display: flex;
+  box-sizing: content-box;
+  max-height: var(--tall);
   overflow: auto;
-  max-height: 75vh;
   padding: ${designTokens.spacing.sm};
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).border};
   border-radius: ${designTokens.radius.md};
@@ -205,6 +279,7 @@ const LayoutBar = styled.div`
   display: flex;
   flex-wrap: wrap;
   align-items: center;
+  justify-content: flex-end;
   gap: ${designTokens.spacing.sm};
   margin-top: ${designTokens.spacing.sm};
   font-size: ${designTokens.fontSize.sm};
@@ -214,18 +289,25 @@ const Pedals: React.FC = () => {
   const { theme } = useTheme();
   const [saved, setSaved] = React.useState<SavedPedal[]>([]);
   /** "preset:<name>", "saved:<id>", "learn:<lesson>" or "new". */
-  const [source, setSource] = React.useState(`preset:${PRESETS[0].name}`);
-  const [circuit, setCircuit] = React.useState<Circuit>(PRESETS[0]);
-  const [opened, setOpened] = React.useState<Circuit>(PRESETS[0]);
+  const [first] = React.useState(lastLesson);
+  const [source, setSource] = React.useState(first ? `learn:${first.id}` : FIRST);
+  const [circuit, setCircuit] = React.useState<Circuit>(first ? { name: first.title, parts: first.parts } : PRESETS[0]);
+  const [opened, setOpened] = React.useState<Circuit>(circuit);
   const [past, setPast] = React.useState<Circuit[]>([]);
+  /** What was undone, newest last, for Redo: whole circuits, or places on the schematic. */
+  const [undone, setUndone] = React.useState<({ circuit: Circuit } | { layout: Layout })[]>([]);
   const [dirty, setDirty] = React.useState(false);
   /** Schematic placings since it was last saved, newest last. */
   const [layouts, setLayouts] = React.useState<Layout[]>([]);
-  const [wide, setWide] = React.useState(() => window.matchMedia(WIDE).matches);
+  const [asking, setAsking] = React.useState(false);
+  const [wide, setWide] = React.useState(() => window.matchMedia(`(min-width: ${WIDE}px)`).matches);
   const [chosen, setView] = React.useState<string>(BOTH);
   const view = chosen === BOTH && !wide ? VIEWS[0] : chosen;
-  /** Step of the build guide, when it's open. */
-  const [step, setStep] = React.useState<number | null>(null);
+  /** Where the build guide is, when it's open. It goes by the part, so it keeps its place when the circuit changes. */
+  const [step, setStep] = React.useState<{ id?: string; at: number } | null>(null);
+  /** The board the assistant has just made, while the change to it is being shown. */
+  const [motion, setMotion] = React.useState<Part[] | null>(null);
+  const moving = motion === circuit.parts && view !== VIEWS[1];
   const [zoom, setZoom] = React.useState(1);
   const [surface, setSurface] = React.useState<Surface>("Breadboard");
   const [heatKind, setHeatKind] = React.useState<HeatKind>("Off");
@@ -256,7 +338,7 @@ const Pedals: React.FC = () => {
 
   const [songs, setSongs] = React.useState<MultitrackSession[]>([]);
   const [song, setSong] = React.useState("");
-  const [manifest, setManifest] = React.useState<MultitrackManifest | null>(null);
+  const [dis, setDis] = React.useState<Dis | null>(null);
   const [track, setTrack] = React.useState("");
   const [fileName, setFileName] = React.useState<string | null>(null);
   const [guitarReady, setGuitarReady] = React.useState(false);
@@ -265,6 +347,7 @@ const Pedals: React.FC = () => {
   const lesson = source.startsWith("learn:") ? LESSONS.find((l) => l.id === source.slice(6)) : undefined;
   // Exercises are there to be thrown away; a design of your own isn't.
   const unsaved = (dirty && (!lesson || lesson.open)) || layouts.length > 0;
+  const taken = asking && !lesson ? SIDEBAR : 0;
   const kit = React.useMemo(() => (lesson ? kitOf(lesson) : []), [lesson]);
   const [done, setDone] = React.useState(loadDone);
   const finish = React.useCallback((id: string) => setDone((ids) => (ids.includes(id) ? ids : [...ids, id])), []);
@@ -273,6 +356,12 @@ const Pedals: React.FC = () => {
       localStorage.setItem(DONE, JSON.stringify(done));
     } catch {}
   }, [done]);
+  const lessonId = lesson?.id ?? "";
+  React.useEffect(() => {
+    try {
+      sessionStorage.setItem(OPEN_LESSON, lessonId);
+    } catch {}
+  }, [lessonId]);
   const fail = React.useCallback((e: Error) => setError(e.message), []);
   const netlist = React.useMemo(() => buildNetlist(circuit), [circuit]);
   const find = React.useCallback(
@@ -285,29 +374,58 @@ const Pedals: React.FC = () => {
   const [pointed, setPointed] = React.useState<string | null>(null);
   const [pinned, setPinned] = React.useState<string | null>(null);
   const section = sections.find((s) => s.name === pointed) ?? sections.find((s) => s.name === pinned);
-  const only = React.useMemo(() => (section ? new Set(section.parts) : null), [section]);
+  /** Parts picked out in the schematic. Everything else steps back, unless a section is being pointed at. */
+  const [picks, setPicks] = React.useState<string[]>([]);
+  const only = React.useMemo(() => {
+    const parts = pointed ? section?.parts : picks.length ? picks : section?.parts;
+    return parts ? new Set(parts) : null;
+  }, [pointed, picks, section]);
+  /** Choosing one of the picked parts keeps the rest picked. */
+  const select = (id: string | null) => {
+    setSelected(id);
+    if (!id || !picks.includes(id)) setPicks([]);
+  };
+  const pick = (ids: string[], add: boolean) => {
+    const before = picks.length ? picks : selected ? [selected] : [];
+    const one = ids.length === 1 && before.includes(ids[0]);
+    setPicks(!add ? ids : one ? before.filter((id) => id !== ids[0]) : Array.from(new Set([...before, ...ids])));
+    setSelected(null);
+  };
   const job = React.useMemo(() => (selected ? jobOf(selected, netlist, rest) : null), [selected, netlist, rest]);
   const battery = rest.probes.findIndex((p) => circuit.parts.some((b) => b.id === p.partId && b.kind === "BAT"));
   const draw = battery < 0 ? null : Math.abs(rest.currents[battery].dc);
   const readings = useReadings(rest, playing ? reports : NONE);
   const heat = heatOf(heatKind, readings, circuit.parts.find((p) => p.kind === "BAT")?.value ?? 9);
 
+  // The latest report alone, so they flash with the sound.
+  const currents = report?.readings.currents.length === rest.currents.length ? report.readings.currents : rest.currents;
+  const glow = glowOf(circuit.parts, { probes: rest.probes, currents });
+
   const layout: Layout | undefined = layouts[layouts.length - 1];
 
   const guiding = step !== null;
   const steps = React.useMemo(() => (guiding ? buildSteps(circuit.parts, netlist) : []), [guiding, circuit.parts, netlist]);
-  const at = step === null || !steps.length ? null : Math.min(step, steps.length - 1);
+  const same = step ? steps.findIndex((s) => s.part.id === step.id) : -1;
+  const at = step === null || !steps.length ? null : same >= 0 ? same : Math.min(step.at, steps.length - 1);
+  const partsBefore = React.useRef(circuit.parts);
+  React.useEffect(() => {
+    const added = addedPart(partsBefore.current, circuit.parts);
+    partsBefore.current = circuit.parts;
+    // `at` is where to go back to if it's undone.
+    if (at !== null && added) setStep({ id: added.id, at });
+  }, [at, circuit.parts]);
   const progress = React.useMemo(
     () => (at === null ? null : { placed: new Set(steps.slice(0, at + 1).map((s) => s.part.id)), current: steps[at].part }),
     [steps, at]
   );
 
   React.useEffect(() => {
-    const query = window.matchMedia(WIDE);
+    const query = window.matchMedia(`(min-width: ${WIDE + taken}px)`);
     const update = () => setWide(query.matches);
+    update();
     query.addEventListener("change", update);
     return () => query.removeEventListener("change", update);
-  }, []);
+  }, [taken]);
 
   React.useEffect(() => {
     const p = new PedalPlayer();
@@ -316,11 +434,11 @@ const Pedals: React.FC = () => {
     return () => p.dispose();
   }, []);
   React.useEffect(() => {
-    pedals.list().then(setSaved, fail);
-    sessions.list().then((list) => {
+    rememberedThenFresh("pedals", pedals.list, setSaved).catch(fail);
+    rememberedThenFresh("pedal-songs", () => sessions.list(), (list) => {
       setSongs(list);
-      setSong(list[0]?.id ?? "");
-    }, fail);
+      setSong((now) => (list.some((s) => s.id === now) ? now : list[0]?.id ?? ""));
+    }).catch(fail);
   }, [fail]);
 
   // Edits carry on from the charges already in the circuit; a different pedal starts fresh.
@@ -337,24 +455,24 @@ const Pedals: React.FC = () => {
   React.useEffect(() => {
     if (!song) return;
     let current = true;
-    setManifest(null);
+    setDis(null);
     setTrack("");
-    sessions.load(song).then(({ manifest: m }) => {
+    rememberedThenFresh(`dis:${song}`, async () => disOf((await sessions.load(song)).manifest), (d) => {
       if (!current) return;
-      setManifest(m);
-      setTrack(diTracks(m)[0]?.id ?? "");
-    }, (e) => current && fail(e));
+      setDis(d);
+      setTrack((now) => (d.tracks.some((t) => t.id === now) ? now : d.tracks[0]?.id ?? ""));
+    }).catch((e) => current && fail(e));
     return () => {
       current = false;
     };
   }, [song, fail]);
 
   React.useEffect(() => {
-    const di = manifest?.tracks.find((t) => t.id === track);
-    if (!player || !manifest || !di) return;
+    const di = dis?.tracks.find((t) => t.id === track);
+    if (!player || !dis || !di) return;
     let current = true;
     setGuitarReady(false);
-    loadDi(player.ctx, manifest, di).then((samples) => {
+    loadDi(player.ctx, dis, di).then((samples) => {
       if (!current) return;
       player.setGuitar(samples);
       setFileName(null);
@@ -363,7 +481,7 @@ const Pedals: React.FC = () => {
     return () => {
       current = false;
     };
-  }, [player, manifest, track, fail]);
+  }, [player, dis, track, fail]);
 
   const openFile = async (file: File | undefined) => {
     if (!file || !player) return;
@@ -396,17 +514,20 @@ const Pedals: React.FC = () => {
 
   const now = React.useRef(circuit);
   now.current = circuit;
-  /** `sameStep`: part of the previous edit (a knob being turned), so Undo skips it. */
+  /** `sameStep`: part of the previous edit (a value being swept), so Undo skips it. It always skips knobs and switches. */
   const edit = (parts: Part[], sameStep = false) => {
     // Through the ref, as tidying finishes some seconds after it was asked for.
     const { current } = now;
-    if (!sameStep) setPast((p) => [...p.slice(1 - HISTORY), current]);
+    if (!onlyTurned(current.parts, parts)) {
+      if (!sameStep) setPast((p) => [...p.slice(1 - HISTORY), current]);
+      setUndone([]);
+    }
     setCircuit({ ...current, parts });
     setTidied(null);
     setDirty(true);
   };
   const lastKnob = React.useRef<string | null>(null);
-  const change = (id: string, patch: Partial<Part>, sweeping = patch.pos !== undefined) => {
+  const change = (id: string, patch: Partial<Part>, sweeping = false) => {
     const knob = sweeping ? `${id} ${Object.keys(patch)}` : null;
     edit(circuit.parts.map((p) => (p.id === id ? { ...p, ...patch } : p)), knob !== null && lastKnob.current === knob);
     lastKnob.current = knob;
@@ -423,10 +544,9 @@ const Pedals: React.FC = () => {
   };
   const place = (kind: Kind, at: string[]) => {
     lastKnob.current = null;
-    const { value, model } = KINDS[kind];
     // shortcut: a block's parts may take the names of pieces still in the kit, which then count as used; name them apart if that gets in the way.
     const id = piece?.id ?? nextId([...circuit.parts, ...kit], kind);
-    edit([...circuit.parts, piece ? { ...piece, at } : { id, kind, at, ...(value !== undefined && { value }), ...(model && { model }), ...(kind === "POT" && { pos: 0.5 }) }]);
+    edit([...circuit.parts, piece ? { ...piece, at } : fresh(kind, id, at)]);
     setSelected(id);
     // Wires usually come in runs; other parts one at a time.
     if (kind !== "WIRE") take(kind, piece);
@@ -463,19 +583,18 @@ const Pedals: React.FC = () => {
       tidiers.current.map((worker, i) => new Promise<Tidied>((resolve) => {
         worker.onmessage = (e: MessageEvent<Tidied>) => resolve(e.data);
         worker.onerror = () => resolve(null);
-        worker.postMessage({ circuit: before, ms, seed: i + 1 });
+        worker.postMessage({ parts: before.parts, ms, seed: i + 1 });
       }))
     );
     stopTidying();
     if (wiring(now.current) !== wiring(before)) return setTidied("The board changed while it was being tidied, so nothing was moved.");
-    const [best] = goes.filter((go): go is NonNullable<Tidied> => !!go).sort((a, b) => a.tangle - b.tangle);
-    if (!best) return setTidied("Couldn't find a tidier layout than this one.");
+    const [best] = goes.filter((go): go is NonNullable<Tidied> => !!go).sort((a, b) => a.score - b.score);
+    if (!best) return setTidied("Couldn't find room to lay this out.");
     lastKnob.current = null;
     // A knob may have been turned meanwhile, so take only the places.
     const laid = best.parts.map((p) => ({ ...(now.current.parts.find((o) => o.id === p.id && o.kind !== "WIRE") ?? p), at: p.at }));
     edit(laid);
-    const count = (parts: Part[]) => parts.filter((p) => p.kind === "WIRE").length;
-    setTidied(`Same circuit, new layout: ${count(before.parts)} wires before, ${count(laid)} now. Undo puts it back.`);
+    setTidied("Same circuit, laid out like the schematic. Undo puts it back.");
   };
   /** Puts the schematic's new placings in the pedal, and saves the pedal too if that's all that changed. */
   const saveLayout = () => {
@@ -489,33 +608,71 @@ const Pedals: React.FC = () => {
     setLayouts([]);
     if (savedId && !dirty) save(false, parts);
   };
-  const undo = () => {
-    if (layouts.length) return setLayouts(layouts.slice(0, -1));
-    if (!past.length) return;
+  /** A board from before or after, with the knobs left where they are now. */
+  const goBackTo = ({ name, parts }: Circuit) => {
     lastKnob.current = null;
-    setCircuit(past[past.length - 1]);
+    setCircuit({ name, parts: knobsFrom(circuit.parts, parts) });
     setTidied(null);
+    setDirty(true);
+  };
+  /** Moves something on the schematic, or lets go of what was moved. */
+  const drawAs = (next: Layout | null) => {
+    setLayouts((all) => (next ? [...all.slice(1 - HISTORY), next] : []));
+    setUndone([]);
+  };
+  const undo = () => {
+    if (layouts.length) {
+      setUndone([...undone, { layout: layouts[layouts.length - 1] }]);
+      return setLayouts(layouts.slice(0, -1));
+    }
+    if (!past.length) return;
+    setUndone([...undone, { circuit }]);
+    goBackTo(past[past.length - 1]);
     setPast(past.slice(0, -1));
+  };
+  const redo = () => {
+    const next = undone[undone.length - 1];
+    if (!next) return;
+    setUndone(undone.slice(0, -1));
+    if ("layout" in next) return setLayouts([...layouts, next.layout]);
+    setPast([...past, circuit]);
+    goBackTo(next.circuit);
   };
 
   React.useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if ((e.target as Element).closest("input, select, textarea")) return;
+      const { target } = e;
+      const command = e.metaKey || e.ctrlKey;
+      const key = e.key.toLowerCase();
+      // Text boxes undo their own typing. Sliders, knobs and the like have nothing to undo.
+      if (command && !e.altKey && (key === "z" || (key === "y" && !e.shiftKey)) && !(target as Element).closest("input:not([type=range], [type=checkbox]), textarea")) {
+        e.preventDefault();
+        return key === "y" || e.shiftKey ? redo() : undo();
+      }
+      if ((target as Element).closest("input, select, textarea")) return;
       if (e.key === "Escape") {
         setTool(null);
         setSelected(null);
         setPinned(null);
+        setPicks([]);
       } else if ((e.key === "Delete" || e.key === "Backspace") && selected) {
         e.preventDefault();
         remove(selected);
-      } else if (e.key === "z" && (e.metaKey || e.ctrlKey) && !e.shiftKey) {
-        e.preventDefault();
-        undo();
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
+  // Browsers send a trackpad pinch as a wheel turn with Ctrl held. Over the drawings it zooms them, not the whole page.
+  React.useEffect(() => {
+    const onPinch = (e: WheelEvent) => {
+      if (!e.ctrlKey || !views.current?.contains(e.target as Node)) return;
+      e.preventDefault();
+      setZoom((z) => Math.min(6, Math.max(1, z * Math.exp(-e.deltaY / 100))));
+    };
+    window.addEventListener("wheel", onPinch, { passive: false });
+    return () => window.removeEventListener("wheel", onPinch);
+  }, []);
   React.useEffect(() => {
     if (!unsaved) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -530,11 +687,13 @@ const Pedals: React.FC = () => {
     lastKnob.current = null;
     setSource(key);
     setPinned(null);
+    setPicks([]);
     stopTidying();
     setTidied(null);
     setCircuit(next);
     setOpened(next);
     setPast([]);
+    setUndone([]);
     setLayouts([]);
     setDirty(false);
     setSelected(null);
@@ -551,7 +710,7 @@ const Pedals: React.FC = () => {
   };
 
   /** The pedal to come back to from the lessons. */
-  const bench = React.useRef(source);
+  const bench = React.useRef(FIRST);
   const goTo = (place: string) => {
     if (place === PLACES[0]) return lesson && open(bench.current);
     if (lesson) return;
@@ -559,13 +718,18 @@ const Pedals: React.FC = () => {
     open(`learn:${(LESSONS.find((l) => !done.includes(l.id)) ?? LESSONS[0]).id}`);
   };
 
+  /** Remembered too, or the next visit would start from the version before this one. */
+  const keep = (list: SavedPedal[]) => {
+    setSaved(list);
+    remember("pedals", list);
+  };
   const save = async (asNew: boolean, parts = circuit.parts) => {
     const body = { name: circuit.name.trim() || "Untitled pedal", parts };
     setBusy(true);
     setError(null);
     try {
       const result = savedId && !asNew ? await pedals.update(savedId, body) : await pedals.create(body);
-      setSaved((list) => [...list.filter((s) => s.id !== result.id), result].sort((a, b) => a.name.localeCompare(b.name)));
+      keep([...saved.filter((s) => s.id !== result.id), result].sort((a, b) => a.name.localeCompare(b.name)));
       // It's the same circuit under a new key, so keep it playing without a restart.
       loaded.current = `saved:${result.id}`;
       setSource(`saved:${result.id}`);
@@ -581,7 +745,7 @@ const Pedals: React.FC = () => {
     setBusy(true);
     try {
       await pedals.delete(savedId);
-      setSaved((list) => list.filter((s) => s.id !== savedId));
+      keep(saved.filter((s) => s.id !== savedId));
       show(`preset:${PRESETS[0].name}`, PRESETS[0]);
     } catch (e) {
       fail(e as Error);
@@ -596,12 +760,12 @@ const Pedals: React.FC = () => {
   }, []);
   const views = React.useRef<HTMLDivElement>(null);
   /** Picks a part from the list, which sits below the drawings on all but the widest screens. */
-  const reveal = React.useCallback((id: string) => {
+  const reveal = React.useCallback((id: string | null) => {
     setTool(null);
     setSelected(id);
     views.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, []);
-  const tracks = manifest ? diTracks(manifest) : [];
+  const tracks = dis?.tracks ?? [];
   const warning =
     report && report.load > 0.9
       ? "This is too heavy to run live here, so the sound will break up. Try fewer pedals."
@@ -629,125 +793,128 @@ const Pedals: React.FC = () => {
   return (
     <Page wide>
       <Shell theme={theme} $wide style={{ maxWidth: view === BOTH ? "none" : "1700px", paddingTop: designTokens.spacing.xs }}>
-        <Row theme={theme}>
-          <h1>Pedals</h1>
-          <Selector theme={theme} options={PLACES} selectedOption={PLACES[lesson ? 1 : 0]} onSelect={goTo} />
-          {!lesson && <select aria-label="Pedal" value={source} onChange={(e) => open(e.target.value)}>
-            {EXAMPLES}
-            {saved.length > 0 && (
-              <optgroup label="Saved">
-                {saved.map((s) => (
-                  <option key={s.id} value={`saved:${s.id}`}>{s.name}</option>
-                ))}
-              </optgroup>
-            )}
-            <option value="new">Empty board</option>
-          </select>}
-          {savedId ? (
-            <>
-              <Quiet theme={theme} type="button" disabled={busy || !dirty} onClick={() => save(false)}>{dirty ? "Save" : "Saved"}</Quiet>
-              <Menu label="More">
-                {nameField}
-                <Quiet theme={theme} type="button" disabled={busy} onClick={() => save(true)}>Save a copy</Quiet>
-                <Quiet theme={theme} type="button" disabled={busy} onClick={destroy}>Delete this pedal</Quiet>
-              </Menu>
-            </>
-          ) : (
-            <Menu label="Save to my pedals">
-              {nameField}
-              <ActionButton theme={theme} type="button" $solid disabled={busy} onClick={() => save(false)}>Save</ActionButton>
-            </Menu>
-          )}
-          <Quiet theme={theme} type="button" disabled={!past.length && !layouts.length} onClick={undo}>Undo</Quiet>
-          <Quiet
-            theme={theme}
-            type="button"
-            aria-pressed={at !== null}
-            disabled={!circuit.parts.length}
-            onClick={() => {
-              setTool(null);
-              setSelected(null);
-              setStep(at === null ? 0 : null);
-            }}
-          >
-            Build guide
-          </Quiet>
-          <Spring />
-          <ActionButton theme={theme} type="button" $solid disabled={!guitarReady && !playing} onClick={togglePlay}>
-            {playing ? "Stop" : "Play"}
-          </ActionButton>
-          <Menu label={guitar ?? "Choose a guitar"}>
-            <label>
-              Song
-              <select value={song} onChange={(e) => setSong(e.target.value)}>
-                {!songs.length && <option value="">No multitracks</option>}
-                {songs.map((s) => (
-                  <option key={s.id} value={s.id}>{s.title}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              DI
-              <select value={track} onChange={(e) => setTrack(e.target.value)}>
-                {(fileName || !tracks.length) && <option value="">{fileName ?? (song && !manifest ? "Loading…" : "None in this song")}</option>}
-                {tracks.map((t) => (
-                  <option key={t.id} value={t.id}>{t.group === t.name ? t.name : `${t.group} (${t.name})`}</option>
-                ))}
-              </select>
-            </label>
-            <label>
-              Or your own recording
-              <input type="file" accept="audio/*" style={{ maxWidth: "100%" }} onChange={(e) => openFile(e.target.files?.[0])} />
-            </label>
-            <div role="group" aria-label="Or a test tone">
-              Or a test tone{" "}
-              {[110, 440, 1000, 4000].map((hz) => (
-                <Quiet key={hz} theme={theme} type="button" onClick={() => playTone(hz)}>{hz} Hz</Quiet>
-              ))}
-            </div>
-            <label>
-              Guitar level: {Math.round(level * 1000)} mV
-              <input type="range" min={0.05} max={1} step={0.05} value={level} style={{ width: "100%" }} onChange={(e) => setLevel(Number(e.target.value))} />
-            </label>
-            <label style={{ display: "flex" }}>
-              <input type="checkbox" checked={cab} onChange={(e) => setCab(e.target.checked)} />
-              Through an amp speaker
-            </label>
-          </Menu>
-          <label>
-            Volume
-            <input type="range" min={0} max={6} step={0.1} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
-          </label>
-          <label>
-            <input type="checkbox" checked={bypass} onChange={(e) => setBypass(e.target.checked)} />
-            Bypass
-          </label>
-        </Row>
-        {error ? <FormStatus theme={theme} $tone="error" role="alert">{error}</FormStatus> : null}
-        {warning ? <FormStatus theme={theme} $tone="error" role="status">{warning}</FormStatus> : null}
-
-        {lesson ? (
-          <Learn
-            key={lesson.id}
-            lesson={lesson}
-            netlist={netlist}
-            problems={problems}
-            done={done}
-            onDone={finish}
-            onOpen={(id) => open(`learn:${id}`)}
-            onPut={(parts) => {
-              lastKnob.current = null;
-              setSelected(null);
-              edit(parts);
-            }}
-          />
-        ) : (
-          <Pedalboard parts={circuit.parts} saved={saved} find={find} onChange={change} />
-        )}
-        {at !== null && <Guide steps={steps} at={at} onStep={setStep} onClose={() => setStep(null)} />}
-
-        <Bench>
+        <Bench $taken={taken}>
           <div>
+            <Row theme={theme}>
+              <h1>Pedals</h1>
+              <Selector theme={theme} options={PLACES} selectedOption={PLACES[lesson ? 1 : 0]} onSelect={goTo} />
+              {!lesson && <select aria-label="Pedal" value={source} onChange={(e) => open(e.target.value)}>
+                {EXAMPLES}
+                {saved.length > 0 && (
+                  <optgroup label="Saved">
+                    {saved.map((s) => (
+                      <option key={s.id} value={`saved:${s.id}`}>{s.name}</option>
+                    ))}
+                  </optgroup>
+                )}
+                <option value="new">Empty board</option>
+              </select>}
+              {savedId ? (
+                <>
+                  <Quiet theme={theme} type="button" disabled={busy || !dirty} onClick={() => save(false)}>{dirty ? "Save" : "Saved"}</Quiet>
+                  <Menu label="More">
+                    {nameField}
+                    <Quiet theme={theme} type="button" disabled={busy} onClick={() => save(true)}>Save a copy</Quiet>
+                    <Quiet theme={theme} type="button" disabled={busy} onClick={destroy}>Delete this pedal</Quiet>
+                  </Menu>
+                </>
+              ) : (
+                <Menu label="Save to my pedals">
+                  {nameField}
+                  <ActionButton theme={theme} type="button" $solid disabled={busy} onClick={() => save(false)}>Save</ActionButton>
+                </Menu>
+              )}
+              <Quiet theme={theme} type="button" disabled={!past.length && !layouts.length} title="⌘Z or Ctrl+Z. Knobs and switches stay where they are." onClick={undo}>Undo</Quiet>
+              <Quiet theme={theme} type="button" disabled={!undone.length} title="⇧⌘Z or Ctrl+Y" onClick={redo}>Redo</Quiet>
+              <Quiet
+                theme={theme}
+                type="button"
+                aria-pressed={at !== null}
+                disabled={!circuit.parts.length}
+                onClick={() => {
+                  setTool(null);
+                  setSelected(null);
+                  setStep(at === null ? { at: 0 } : null);
+                }}
+              >
+                Build guide
+              </Quiet>
+              {/* It would give a lesson's answer away. */}
+              {!lesson && <Quiet theme={theme} type="button" aria-pressed={asking} disabled={!circuit.parts.length} onClick={() => setAsking(!asking)}>Ask</Quiet>}
+              <Together>
+                <ActionButton theme={theme} type="button" $solid disabled={!guitarReady && !playing} onClick={togglePlay}>
+                  {playing ? "Stop" : "Play"}
+                </ActionButton>
+                <Menu label={guitar ?? "Choose a guitar"}>
+                  <label>
+                    Song
+                    <select value={song} onChange={(e) => setSong(e.target.value)}>
+                      {!songs.length && <option value="">No multitracks</option>}
+                      {songs.map((s) => (
+                        <option key={s.id} value={s.id}>{s.title}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    DI
+                    <select value={track} onChange={(e) => setTrack(e.target.value)}>
+                      {(fileName || !tracks.length) && <option value="">{fileName ?? (song && !dis ? "Loading…" : "None in this song")}</option>}
+                      {tracks.map((t) => (
+                        <option key={t.id} value={t.id}>{t.group === t.name ? t.name : `${t.group} (${t.name})`}</option>
+                      ))}
+                    </select>
+                  </label>
+                  <label>
+                    Or your own recording
+                    <input type="file" accept="audio/*" style={{ maxWidth: "100%" }} onChange={(e) => openFile(e.target.files?.[0])} />
+                  </label>
+                  <div role="group" aria-label="Or a test tone">
+                    Or a test tone{" "}
+                    {[110, 440, 1000, 4000].map((hz) => (
+                      <Quiet key={hz} theme={theme} type="button" onClick={() => playTone(hz)}>{hz} Hz</Quiet>
+                    ))}
+                  </div>
+                  <label>
+                    Guitar level: {Math.round(level * 1000)} mV
+                    <input type="range" min={0.05} max={1} step={0.05} value={level} style={{ width: "100%" }} onChange={(e) => setLevel(Number(e.target.value))} />
+                  </label>
+                  <label style={{ display: "flex" }}>
+                    <input type="checkbox" checked={cab} onChange={(e) => setCab(e.target.checked)} />
+                    Through an amp speaker
+                  </label>
+                </Menu>
+                <label>
+                  Volume
+                  <input type="range" min={0} max={6} step={0.1} value={volume} onChange={(e) => setVolume(Number(e.target.value))} />
+                </label>
+                <label>
+                  <input type="checkbox" checked={bypass} onChange={(e) => setBypass(e.target.checked)} />
+                  Bypass
+                </label>
+              </Together>
+            </Row>
+            {error ? <FormStatus theme={theme} $tone="error" role="alert">{error}</FormStatus> : null}
+            {warning ? <FormStatus theme={theme} $tone="error" role="status">{warning}</FormStatus> : null}
+
+            {lesson ? (
+              <Learn
+                key={lesson.id}
+                lesson={lesson}
+                netlist={netlist}
+                problems={problems}
+                done={done}
+                onDone={finish}
+                onOpen={(id) => open(`learn:${id}`)}
+                onPut={(parts) => {
+                  lastKnob.current = null;
+                  setSelected(null);
+                  edit(parts);
+                }}
+              />
+            ) : (
+              <Pedalboard parts={circuit.parts} saved={saved} find={find} onChange={change} />
+            )}
+            {at !== null && <Guide steps={steps} at={at} onStep={(i) => setStep({ id: steps[i].part.id, at: i })} onClose={() => setStep(null)} />}
             <Row theme={theme}>
               <Selector theme={theme} options={wide ? [...VIEWS, BOTH] : VIEWS} selectedOption={view} onSelect={setView} />
               <Spring />
@@ -777,50 +944,65 @@ const Pedals: React.FC = () => {
               )}
               <label>
                 Zoom
-                <input type="range" min={0.6} max={3} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
+                <input type="range" min={1} max={6} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
               </label>
             </Row>
             {view !== VIEWS[1] && !lesson?.options && (
-              <Palette theme={theme} role="group" aria-label="Add a part">
-                {kit.length > 0 && <span>Your parts</span>}
-                {shoppingList({ name: "", parts: kit }).map((line) => {
-                  const spare = line.parts.filter((p) => !circuit.parts.some((o) => o.id === p.id));
-                  const [{ id, kind }] = line.parts;
-                  const name = lesson?.find && id in lesson.find ? `${line.part}, value for you to find` : `${line.value} ${(SHORT[kind] ?? line.part).toLowerCase()}`;
-                  return (
-                    <Quiet key={id} theme={theme} type="button" disabled={!spare.length} aria-pressed={!!piece && spare.includes(piece)} title={KINDS[kind].about} onClick={() => take(kind, spare[0])}>
-                      {`${name}${spare.length > 1 ? ` × ${spare.length}` : spare.length ? "" : " ✓"}`}
-                    </Quiet>
-                  );
-                })}
-                <span>{lesson?.open ? "Or anything else" : "Add"}</span>
-                {(lesson && !lesson.open ? PALETTE.slice(0, 1) : PALETTE).map((kind) => (
-                  <Quiet key={kind} theme={theme} type="button" aria-pressed={tool === kind && !piece} title={KINDS[kind].about} onClick={() => take(kind)}>
-                    {SHORT[kind] ?? KINDS[kind].label}
+              <>
+                {kit.length > 0 && (
+                  <>
+                    <Meta theme={theme}>Your parts</Meta>
+                    <Kit theme={theme} role="group" aria-label="Your parts">
+                      {shoppingList({ name: "", parts: kit }).map((line) => {
+                        const spare = line.parts.filter((p) => !circuit.parts.some((o) => o.id === p.id));
+                        const [{ id, kind }] = line.parts;
+                        const name = lesson?.find && id in lesson.find ? `${line.part}, value for you to find` : `${line.value} ${(SHORT[kind] ?? line.part).toLowerCase()}`;
+                        return (
+                          <Quiet key={id} theme={theme} type="button" disabled={!spare.length} aria-pressed={!!piece && spare.includes(piece)} title={KINDS[kind].about} onClick={() => take(kind, spare[0])}>
+                            <span><SymbolIcon part={line.parts[0]} /><PartIcon part={line.parts[0]} /></span>
+                            {`${name}${spare.length > 1 ? ` × ${spare.length}` : spare.length ? "" : " ✓"}`}
+                          </Quiet>
+                        );
+                      })}
+                    </Kit>
+                    {lesson?.open && <Meta theme={theme}>Or anything else</Meta>}
+                  </>
+                )}
+                <Palette theme={theme} role="group" aria-label="Add a part">
+                  {(lesson && !lesson.open ? PALETTE.slice(0, 1) : PALETTE).map((kind) => {
+                    const name = SHORT[kind] ?? KINDS[kind].label;
+                    const part = fresh(kind, kind, []);
+                    return (
+                      <Quiet key={kind} theme={theme} type="button" aria-pressed={tool === kind && !piece} title={`${KINDS[kind].label}. ${KINDS[kind].about}`} onClick={() => take(kind)}>
+                        <span><SymbolIcon part={part} /><PartIcon part={part} /></span>
+                        {name}
+                      </Quiet>
+                    );
+                  })}
+                  {(!lesson || lesson.open) && <Menu label={<><span><Tool d="M1 10H5M19 10H23M5 3H19V17H5ZM9 6.5V13.5L15.5 10Z" /></span>Block ▾</>}>
+                    <label>
+                      Goes in
+                      <select value={blockAt} onChange={(e) => setBlockAt(e.target.value as "start" | "end")}>
+                        <option value="end">Last, before the output</option>
+                        <option value="start">First, after the guitar</option>
+                      </select>
+                    </label>
+                    <Blocks theme={theme}>
+                      {BLOCKS.map((b) => (
+                        <li key={b.name}>
+                          <Quiet theme={theme} type="button" onClick={() => insert(b)}>{b.name}</Quiet>
+                          <p>{b.about}</p>
+                        </li>
+                      ))}
+                    </Blocks>
+                  </Menu>}
+                  <Quiet theme={theme} type="button" disabled={tidying || !circuit.parts.some((p) => KINDS[p.kind].shape !== "leads" || p.kind === "R" || p.kind === "C")} aria-label="Tidy board" title="Lays the parts out in the order the schematic has them. The circuit stays the same." onClick={tidyBoard}>
+                    <span><Tool d="M2 3H9V8H2ZM12 3H22V8H12ZM2 12H12V17H2ZM15 12H22V17H15Z" /></span>
+                    {tidying ? "Tidying…" : "Tidy"}
                   </Quiet>
-                ))}
-                {(!lesson || lesson.open) && <Menu label="Block">
-                  <label>
-                    Goes in
-                    <select value={blockAt} onChange={(e) => setBlockAt(e.target.value as "start" | "end")}>
-                      <option value="end">Last, before the output</option>
-                      <option value="start">First, after the guitar</option>
-                    </select>
-                  </label>
-                  <Blocks theme={theme}>
-                    {BLOCKS.map((b) => (
-                      <li key={b.name}>
-                        <Quiet theme={theme} type="button" onClick={() => insert(b)}>{b.name}</Quiet>
-                        <p>{b.about}</p>
-                      </li>
-                    ))}
-                  </Blocks>
-                </Menu>}
-                <Quiet theme={theme} type="button" disabled={tidying || !circuit.parts.some((p) => KINDS[p.kind].shape !== "leads" || p.kind === "R" || p.kind === "C")} title="Moves the parts and rewires them with as few wires as it can. The circuit stays the same." onClick={tidyBoard}>
-                  {tidying ? "Tidying…" : "Tidy board"}
-                </Quiet>
-                <span role="status">{tidied}</span>
-              </Palette>
+                </Palette>
+                <Meta theme={theme} role="status">{tidied}</Meta>
+              </>
             )}
             <Meta theme={theme} style={{ marginBottom: designTokens.spacing.sm }}>
               {tool
@@ -828,8 +1010,8 @@ const Pedals: React.FC = () => {
                   ? `${KINDS[tool].label}: click a hole for each end. Esc to stop.`
                   : `${KINDS[tool].label}: click the hole for its first leg. Esc to stop.`
                 : view === VIEWS[1]
-                ? "Drag parts and vertical lines to tidy up, or nudge the selected part with the arrow keys."
-                : `Click a part to change it, drag its middle to move it or an end to move just that end, point at anything to measure it. Click again to reach a part underneath.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}`}
+                ? "Shift-click parts, or draw a box round some, to pick them out on the board too. Drag parts and vertical lines to tidy up, or nudge the selected part with the arrow keys."
+                : `Click a part to change it, drag its middle to move it or an end to move just that end, point at anything to measure it. Click again to reach a part underneath.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}${view === BOTH ? " In the schematic, shift-click parts or draw a box round some to pick them out on both." : ""}`}
             </Meta>
             <Views ref={views}>
               {view !== VIEWS[1] && (
@@ -843,47 +1025,79 @@ const Pedals: React.FC = () => {
                     heat={heat}
                     progress={progress}
                     only={only}
-                    narrow={view === BOTH}
+                    glow={glow}
                     surface={surface}
                     zoom={zoom}
                     onPlace={place}
                     onMove={(id, holes) => change(id, { at: holes })}
-                    onSelect={setSelected}
+                    onSelect={select}
                     onHover={point}
+                    moving={moving}
+                    onMoved={() => setMotion(null)}
                   />
                 </Sheet>
               )}
               {view !== VIEWS[0] && (
-                <div style={{ minWidth: 0 }}>
                 <Sheet theme={theme}>
-                  <Schematic layout={layout} onArrange={(next) => setLayouts((all) => [...all.slice(1 - HISTORY), next])} name={circuit.name} netlist={netlist} selected={selected} hover={hover} heat={heat} progress={progress} only={only} zoom={zoom} onSelect={setSelected} onHover={point} />
+                  <Schematic layout={layout} onArrange={drawAs} name={circuit.name} netlist={netlist} selected={selected} hover={hover} heat={heat} progress={progress} only={only} zoom={zoom} onSelect={select} onPick={pick} onHover={point} />
                 </Sheet>
-                <LayoutBar role="status">
-                  {layout && (
-                    <>
-                      <span>Layout changed.</span>
-                      <ActionButton theme={theme} type="button" $solid disabled={busy} onClick={saveLayout}>Save layout</ActionButton>
-                      <Quiet theme={theme} type="button" onClick={() => setLayouts([])}>Cancel</Quiet>
-                    </>
-                  )}
-                  {(layout ? Object.values(layout).some(Boolean) : circuit.parts.some((p) => p.drawn)) && (
-                    <Quiet theme={theme} type="button" onClick={() => setLayouts((all) => [...all, Object.fromEntries(circuit.parts.map((p) => [p.id, null]))])}>Arrange automatically</Quiet>
-                  )}
-                </LayoutBar>
-                </div>
               )}
             </Views>
+            {view !== VIEWS[0] && (
+              <LayoutBar role="status">
+                {layout && (
+                  <>
+                    <span>Layout changed.</span>
+                    <ActionButton theme={theme} type="button" $solid disabled={busy} onClick={saveLayout}>Save layout</ActionButton>
+                    <Quiet theme={theme} type="button" onClick={() => drawAs(null)}>Cancel</Quiet>
+                  </>
+                )}
+                {(layout ? Object.values(layout).some(Boolean) : circuit.parts.some((p) => p.drawn)) && (
+                  <Quiet theme={theme} type="button" onClick={() => drawAs(Object.fromEntries(circuit.parts.map((p) => [p.id, null])))}>Arrange automatically</Quiet>
+                )}
+              </LayoutBar>
+            )}
+            {/* Below the drawings, so they stay put between clicks. */}
+            {picks.length > 0 && (
+              <Row theme={theme} role="status">
+                <span>{`${picks.length} ${picks.length === 1 ? "part" : "parts"} picked out: ${picks.slice(0, 12).join(", ")}${picks.length > 12 ? "…" : ""}`}</span>
+                <Quiet theme={theme} type="button" onClick={() => setPicks([])}>Show everything</Quiet>
+              </Row>
+            )}
             <Monitor player={player} playing={playing} name={circuit.name} netlist={netlist} selected={selected} level={level} moves={sections.some((s) => /^Oscillator/.test(s.name))} amps={draw} />
           </div>
-          <Side theme={theme}>
+          <Side theme={theme} $taken={taken}>
             {problems.length > 0 && <Checks problems={problems} onSelect={reveal} />}
-            <Knobs parts={circuit.parts} onChange={change} />
+            <Chassis title={circuit.name || "Knobs"} parts={circuit.parts} onChange={change} stomp={{ on: !bypass, onStomp: () => setBypass(!bypass) }} />
             {circuit.parts.length > 3 && <Sections sections={sections} shown={section} pinned={pinned} onPoint={setPointed} onPin={setPinned} />}
             <Inspector circuit={circuit} opened={opened} selected={selected} job={job} onSelect={setSelected} onChange={change} onModel={swap} onRemove={remove} />
             {!problems.length && <Checks problems={problems} onSelect={reveal} />}
           </Side>
           <PartsList circuit={circuit} selected={selected} onSelect={reveal} />
         </Bench>
+        {!lesson && (
+          <Ask
+            hidden={!asking}
+            playing={playing}
+            listen={() => describeSignal(player?.recent(), SAMPLE_RATE, netlist, readings)}
+            circuit={circuit}
+            opened={opened}
+            netlist={netlist}
+            rest={rest}
+            problems={problems}
+            sections={sections}
+            selected={selected}
+            moving={moving}
+            onBoard={(parts, id) => {
+              lastKnob.current = null;
+              edit(parts);
+              setMotion(parts);
+              if (view === VIEWS[1]) setView(VIEWS[0]);
+              reveal(id);
+            }}
+            onClose={() => setAsking(false)}
+          />
+        )}
         <Readout hover={hover} at={pointer} netlist={netlist} readings={readings} />
       </Shell>
     </Page>

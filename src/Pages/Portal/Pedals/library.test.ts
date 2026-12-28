@@ -1,6 +1,6 @@
 import { checkCircuit } from "./check";
 import { Sim } from "./engine";
-import { BJTS, DIODES, JFETS, MOSFETS, OPAMPS, VT } from "./library";
+import { BJTS, DIODES, JFETS, MOSFETS, OPAMPS, VT, isP } from "./library";
 import { buildNetlist, isFree, swapModel } from "./netlist";
 import { Circuit, KINDS, Kind, MODELS, Part, groupOf, pinInfo, pinOrder } from "./parts";
 import { BLANK, PRESETS } from "./presets";
@@ -122,7 +122,7 @@ it("runs every diode, transistor and FET without the solver failing", () => {
   };
   (["D", "Q", "J", "M"] as Kind[]).forEach((kind) =>
     MODELS[kind]!.forEach((model) => {
-      const down = kind !== "D" && !!((BJTS[model] as { pnp?: true })?.pnp ?? JFETS[model]?.p);
+      const down = kind !== "D" && isP(model);
       const sim = new Sim(net({ id: "X1", kind, model, at: [] }, !down), RATE);
       const out = sim.process(Float32Array.from({ length: 4800 }, (_, i) => 0.2 * Math.sin((2 * Math.PI * 220 * i) / RATE))).slice(2400);
       expect([model, sim.misses]).toEqual([model, 0]);

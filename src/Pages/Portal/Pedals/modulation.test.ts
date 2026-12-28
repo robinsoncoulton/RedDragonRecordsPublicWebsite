@@ -37,6 +37,7 @@ it.each([
   ["MN3207 Chorus", 900, 1, 0.2],
   ["Boss BF-2", 900, 3, 0.2],
   ["DOD FX75 Flanger", 900, 2, 0.2],
+  ["Dragonfish Modulated Delay", 900, 3, 1],
 ])("keeps the %s moving by itself", (name, hz, seconds, from) => {
   expect(sweep(name, hz, seconds, from)[0]).toBeGreaterThan(name === "Harmonic Tremolo" ? 1.1 : 1.4);
 });

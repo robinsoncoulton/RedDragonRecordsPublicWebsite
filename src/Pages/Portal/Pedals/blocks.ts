@@ -1,7 +1,7 @@
 // Ready-made stages to build a pedal from. Each brings its own bias voltage and coupling capacitors, so its input and
 // output carry only signal and one can follow another. Columns count from the block's own left-hand edge.
 
-import { COLUMNS, buildNetlist, isFree, parseHole, plusRails, stripOf } from "./netlist";
+import { COLUMNS, MOST, boardOf, buildNetlist, columnsOf, isFree, parseHole, plusRails, stripOf } from "./netlist";
 import { Circuit, KINDS, Kind, Part, nextId } from "./parts";
 
 export interface Block {
@@ -150,8 +150,11 @@ export function addBlock(circuit: Circuit, block: Block, where: "start" | "end")
   const battery = circuit.parts.find((p) => p.kind === "BAT");
   const plus = plusRails(netlist);
   if (!battery || !plus.includes(strips["t+"]) || strips["t-"] !== 0) return { problem: "Blocks take their power from the top rails, so join the battery's + to the top + rail and its − to the top − rail first." };
-  const rails = Array.from(new Set(block.parts.flatMap((p) => p.at.map(stripOf)))).filter((s) => s === "b+" || s === "b-");
-  if (rails.some((r) => strips[r] !== undefined && strips[r] !== strips[`t${r[1]}`])) return { problem: "The bottom rails need to carry the same + and − as the top ones for this block." };
+  // The bottom + rail may carry the bias voltage (see arrange.ts). The top one will do instead.
+  const own = strips["b+"] !== undefined && strips["b+"] !== strips["t+"];
+  const pieces = own ? block.parts.map((p) => ({ ...p, at: p.at.map((h) => h.replace("b+", "t+")) })) : block.parts;
+  const rails = Array.from(new Set(pieces.flatMap((p) => p.at.map(stripOf)))).filter((s) => s === "b+" || s === "b-");
+  if (rails.some((r) => strips[r] !== undefined && strips[r] !== strips[`t${r[1]}`])) return { problem: "The bottom − rail needs to be ground, like the top one, for this block." };
 
   const power = block.ends.length === 1;
   if (power && (plus.length > 1 || stripOf(battery.at[0]) !== "t+")) return { problem: plus.length > 1 ? "The supply is already filtered, or there's more than one battery." : "Plug the battery's + straight into the top + rail first, so the filter can go between them." };
@@ -163,10 +166,16 @@ export function addBlock(circuit: Circuit, block: Block, where: "start" | "end")
   const from = Object.keys(strips);
   const near = power ? undefined : where === "start" && used(guitar) ? guitar : used(out) ? out : guitar;
   const middle = near ? parseHole(near.at[0])!.col : 0;
-  const taken = Array.from(new Set([...block.parts.flatMap((p) => p.at), ...block.ends.map((s) => (s[0] === "t" ? "a" : "f") + s.slice(1))])).filter((h) => !/[+-]/.test(h)).map(stripOf);
-  const spots = Array.from({ length: COLUMNS - block.width + 1 }, (_, i) => i)
-    .filter((by) => taken.every((s) => !from.includes(along(s, by))))
-    .sort((a, b) => Math.abs(a - middle) - Math.abs(b - middle));
+  const taken = Array.from(new Set([...pieces.flatMap((p) => p.at), ...block.ends.map((s) => (s[0] === "t" ? "a" : "f") + s.slice(1))])).filter((h) => !/[+-]/.test(h)).map(stripOf);
+  // On the side the schematic will have it: before the first stage, or after the last.
+  const far = (by: number) => Math.abs(by - middle) + (near && (near === guitar ? by > middle : by < middle) ? block.width * 2 : 0);
+  const roomIn = (columns: number) =>
+    Array.from({ length: columns - block.width + 1 }, (_, i) => i)
+      .filter((by) => boardOf(by + 1) === boardOf(by + block.width) && taken.every((s) => !from.includes(along(s, by))))
+      .sort((a, b) => far(a) - far(b));
+  // Another board goes underneath when it has to.
+  let spots: number[] = [];
+  for (let columns = columnsOf(circuit.parts); !spots.length && columns <= MOST; columns += COLUMNS) spots = roomIn(columns);
   if (!spots.length) return { problem: `There's no room: this needs ${block.width} empty columns side by side. You could build it as a pedal of its own and chain the two in the row at the top.` };
   const by = spots[0];
 
@@ -175,7 +184,8 @@ export function addBlock(circuit: Circuit, block: Block, where: "start" | "end")
   const free = (holes: string[]) => holes.find((h) => parseHole(h) && isFree({ ...circuit, parts }, [h]));
   const onRail = (hole: string) => {
     const { row, col } = parseHole(hole)!;
-    return free(Array.from({ length: 2 * COLUMNS }, (_, i) => `${row}${col + (i % 2 ? -(i + 1) / 2 : i / 2)}`))!;
+    const near = Array.from({ length: 2 * MOST }, (_, i) => col + (i % 2 ? -(i + 1) / 2 : i / 2));
+    return free([...near.filter((c) => boardOf(c) === boardOf(col)), ...near].map((c) => `${row}${c}`))!;
   };
   const inStrip = (strip: string) => free((strip[0] === "t" ? "abcde" : "fghij").split("").map((row) => `${row}${strip.slice(1)}`));
   const add = (p: Omit<Part, "id">) => {
@@ -188,7 +198,7 @@ export function addBlock(circuit: Circuit, block: Block, where: "start" | "end")
     if (hole) parts = parts.map((p) => (p.id === id ? { ...p, at: [hole, ...p.at.slice(1)] } : p));
   };
 
-  block.parts.forEach((p) => add({ ...p, at: p.at.map((h) => (KINDS[p.kind].shape === "leads" && /[+-]/.test(h) ? onRail(along(h, by)) : along(h, by))) }));
+  pieces.forEach((p) => add({ ...p, at: p.at.map((h) => (KINDS[p.kind].shape === "leads" && /[+-]/.test(h) ? onRail(along(h, by)) : along(h, by))) }));
   rails.filter((r) => strips[r] === undefined).forEach((r) => wire(onRail(`t${r[1]}${COLUMNS}`), onRail(`${r}${COLUMNS}`)));
 
   // The jack moves to the block, and a wire takes the hole it leaves.

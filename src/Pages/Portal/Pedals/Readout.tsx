@@ -8,7 +8,7 @@ import type { Hover } from "./Board";
 import { Probe, Reading, Readings, Sim } from "./engine";
 import { NetPart, Netlist, plusRails } from "./netlist";
 import { pinName } from "./check";
-import { KINDS, aboutModel, formatValue, taper, isJack } from "./parts";
+import { KINDS, aboutModel, formatValue, taper, isJack, isChip } from "./parts";
 import type { FromWorker } from "./render.worker";
 
 export interface Measured extends Readings {
@@ -88,7 +88,7 @@ export function measurePart(part: NetPart, m: Measured): Row[] {
 export function measureNet(net: number, netlist: Netlist, m: Measured): { title: string; rows: Row[] } {
   const battery = netlist.parts.find((p) => p.kind === "BAT");
   const pins = netlist.parts.flatMap((p) =>
-    p.nets.map((n, i) => ({ n, text: KINDS[p.kind].pins[i].length > 1 ? `${p.id} ${KINDS[p.kind].pins[i]}` : p.kind === "U" ? `${p.id} ${pinName(p, i)}` : p.id })).filter((x) => x.n === net).map((x) => x.text)
+    p.nets.map((n, i) => ({ n, text: KINDS[p.kind].pins[i].length > 1 ? `${p.id} ${KINDS[p.kind].pins[i]}` : isChip(p.kind) ? `${p.id} ${pinName(p, i)}` : p.id })).filter((x) => x.n === net).map((x) => x.text)
   );
   const rows: Row[] = ranging("Voltage", m.nets[net], volts, 1e-5);
   // Negative means the circuit pushes back, as an oscillator does: not a resistance you could measure.
@@ -158,7 +158,7 @@ export const Readout: React.FC<{ hover: Hover; at: { x: number; y: number }; net
     <Card
       theme={theme}
       role="status"
-      style={{ left: Math.min(at.x + 16, window.innerWidth - 436), top: at.y + 16, transform: at.y > window.innerHeight * 0.6 ? "translateY(calc(-100% - 32px))" : undefined }}
+      style={{ left: Math.min(at.x + 16, document.getElementById("root")!.clientWidth - 436), top: at.y + 16, transform: at.y > window.innerHeight * 0.6 ? "translateY(calc(-100% - 32px))" : undefined }}
     >
       <strong>{title}</strong>
       {about && <p>{about}</p>}

@@ -5,7 +5,7 @@ import { designTokens } from "../../../DesignSystem";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
-import { Knobs } from "./Inspector";
+import { Chassis } from "./Chassis";
 import { Menu } from "./Menu";
 import type { Part, Plugged } from "./parts";
 import { EFFECTS } from "./presets";
@@ -89,7 +89,7 @@ const Chain: React.FC<{
               <Menu label={problem ? `⚠ ${name}` : name}>
                 {problem && <p>{problem} It's being skipped.</p>}
                 {pedal && (
-                  <Knobs
+                  <Chassis
                     title={name}
                     parts={turned(pedal, plugged).parts}
                     onChange={(id, { pos }) => onChange(pedals.map((p, j) => (j === i ? { ...p, knobs: { ...p.knobs, [id]: pos! } } : p)), true)}

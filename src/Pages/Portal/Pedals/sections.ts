@@ -4,6 +4,7 @@
 
 import type { Readings } from "./engine";
 import { CHIPS, isDual } from "./library";
+import { isChip } from "./parts";
 import { NetPart, Netlist, plusRails } from "./netlist";
 
 export interface Section {
@@ -43,12 +44,13 @@ const ABOUT = {
   "Swept filter": "Picks out one band of the sound, which moves as something else controls it.",
   "Band filter": "Picks out one band of the sound.",
   "Control stage": "Steers the effect. The guitar's signal doesn't pass through it.",
+  "Regulator": "Makes a lower, steady supply for a chip that can't take the full battery.",
   "Phase shifter": "Shifts the timing of some notes more than others. Mixed with the original, that leaves notches that move.",
   "Mixer": "Adds signals together.",
   "Oscillator": "Swings up and down by itself, which is what makes the effect move.",
   "Trigger": "Flips between fully high and fully low.",
   "Variable gain": "Its gain is turned up and down by another part of the pedal.",
-  "Delay line": "Holds the signal back by a few thousandths of a second.",
+  "Delay line": "Holds the signal back, by anything from a few thousandths of a second to half a second.",
   "Clock": "Ticks for the delay line. Faster ticks make a shorter delay.",
   "Level detector": "Follows how hard you play.",
   "Sweep control": "Carries the movement to the parts that make the effect.",
@@ -75,9 +77,13 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
     if (["Q", "J", "M"].includes(part.kind)) {
       if (Math.abs(volts(n[0]) - volts(n[2])) < 0.05 && (part.kind === "J" || Math.abs(volts(n[0])) < 0.05)) variable.add(part);
       else add("transistor", [n[1]], [n[0], n[2]].filter((x) => !isPower(x)));
-    } else if (part.kind === "U") {
+    } else if (isChip(part.kind)) {
       const chip = CHIPS[part.model ?? ""];
-      if (chip?.type === "bbd") add("bbd", [n[2]], [n[6], n[7]]);
+      if (chip?.line) add("bbd", [n[chip.line.input]], chip.line.outs.map((o) => n[o]));
+      else if (chip?.type === "echo") {
+        add("bbd", [n[14]], [n[11]]);
+        [[14, 15], [13, 12]].filter(([out]) => at(n[out]).some((p) => p !== part)).forEach(([out, minus]) => add("opamp", n[minus] === n[out] ? [] : [n[minus]], [n[out]], n[1], n[minus]));
+      }
       else if (chip?.type === "clock") add("clock", [n[6]], [n[1], n[3]]);
       else if (chip) add("ota", [n[1], n[2], n[4]], chip.follower ? [n[0], n[5]] : [n[5]], n[2], n[1]);
       else (isDual(part.model) ? [[0, 1, 2], [6, 5, 4]] : [[5, 1, 2]]).filter(([out]) => at(n[out]).length > 1).forEach(([out, minus, pos]) => add("opamp", n[minus] === n[out] ? [n[pos]] : [n[minus], n[pos]], [n[out]], n[pos], n[minus]));
@@ -176,8 +182,9 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
 
   const has = (c: Clump, kind: string) => c.parts.some((p) => p.kind === kind);
   const clips = (c: Clump) => c.parts.some((p) => p.kind === "D" && !/Zener/.test(p.model ?? ""));
-  /** A diode charging a capacitor to ground, so its voltage follows the peaks. */
-  const detects = (c: Clump) => c.parts.some((d) => d.kind === "D" && c.parts.some((p) => p.kind === "C" && p.value! > 4e-7 && p.nets.some(still) && ends(p).some((n) => d.nets.includes(n))));
+  /** A diode charging a capacitor to ground, so its voltage follows the peaks. A second one facing the other way drains it again. */
+  const paired = (d: NetPart) => parts.some((o) => o.kind === "D" && o.nets[0] === d.nets[1] && o.nets[1] === d.nets[0]);
+  const detects = (c: Clump) => c.parts.some((d) => d.kind === "D" && !paired(d) && c.parts.some((p) => p.kind === "C" && p.value! > 4e-7 && p.nets.some(still) && ends(p).some((n) => d.nets.includes(n))));
   const varies = (c: Clump) => c.parts.some((p) => p.kind === "OPTO" || variable.has(p));
   clumps.forEach((c) => {
     const around = drafts.filter((d) => d.units.some((u) => feedsIn(c, u) || feedsOut(c, u)));
@@ -223,6 +230,9 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
         const nearPlus = mine.filter((c) => c.nets.has(u.plus));
         if (nearPlus.some(varies) || (!still(u.plus) && at(u.plus).some((p) => variable.has(p) || p.kind === "OPTO"))) return back.length && !caps ? "Phase shifter" : "Swept filter";
         const round = loop(u.plus, u);
+        // With nothing to drive but its own feedback, it's standing in for a coil: one band of a graphic EQ.
+        const [only, ...others] = at(u.outs[0]).filter((p) => p !== u.part);
+        if (u.minus === u.outs[0] && round.some((c) => has(c, "C")) && only?.kind === "R" && !others.length) return "Band filter";
         if (round.length && round.some((c) => has(c, "C"))) return round.flatMap((c) => c.parts).some((p) => p.kind === "C" && ends(p).includes(u.outs[0])) ? "Low-pass filter" : "High-pass filter";
         if (ramps(u)) return "Oscillator";
         if (!heard) return "Control stage";
@@ -242,6 +252,7 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
       if (caps > 1 && follows && heard) return "Low-pass filter";
       if (!heard && mine.flatMap((c) => c.parts).filter((p) => p.kind === "C").length > 2) return "Oscillator";
       if (d.units.length === 2 && d.units.every((o, i) => o.outs.some((n) => d.units[1 - i].ins.includes(n)))) return "Trigger";
+      if (!heard && at(d.units[0].ins[0]).some((p) => /Zener/.test(p.model ?? ""))) return "Regulator";
       if (!heard) return "Control stage";
       if (mine.some(varies)) return "Variable gain";
       return follows ? "Buffer" : "Gain stage";

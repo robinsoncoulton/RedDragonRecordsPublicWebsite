@@ -63,6 +63,10 @@ describe.each(PRESETS)("$name", (circuit) => {
     });
   });
 
+  it("doesn't pop when it's switched on", () => {
+    expect(Math.max(...Array.from(new Sim(net, RATE).process(new Float32Array(RATE / 5)), Math.abs))).toBeLessThan(0.1);
+  });
+
   it("solves cleanly and passes the guitar", () => {
     const sim = new Sim(net, RATE);
     const out = sim.process(sine(0.2, 0.3));
@@ -117,7 +121,9 @@ it("keeps placed and dragged parts on the board", () => {
 });
 
 it("wires a perfboard only between the holes in use", () => {
-  expect(joints([{ at: ["c5", "t+9"] }, { at: ["a5", "t+2"] }, { at: ["f5", "e5"] }])).toEqual({ t5: ["a5", "e5"], "t+": ["t+2", "t+9"], b5: ["f5", "f5"] });
+  expect(joints([{ at: ["c5", "t+9"] }, { at: ["a5", "t+2"] }, { at: ["f5", "e5"] }])).toEqual([{ strip: "t5", ends: ["a5", "e5"] }, { strip: "t+", ends: ["t+2", "t+9"] }, { strip: "b5", ends: ["f5", "f5"] }]);
+  // Each board has its own length of rail.
+  expect(joints([{ at: ["t+2", "t+70"] }, { at: ["t+9", "t+66"] }]).map((j) => j.ends)).toEqual([["t+2", "t+9"], ["t+66", "t+70"]]);
 });
 
 it("reads and writes component values", () => {

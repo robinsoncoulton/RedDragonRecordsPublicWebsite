@@ -4,9 +4,9 @@
 // only works on the few voltages that control a curved part ("ports"), which keeps it real-time.
 
 import { NetPart, Netlist, plusRails } from "./netlist";
-import { Buckets, Timing, clockRate, squash } from "./bbd";
+import { Buckets, Timing, clockRate, echoTime, squash } from "./bbd";
 import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, Opamp, VT, isDual } from "./library";
-import { taper } from "./parts";
+import { taper, isChip } from "./parts";
 
 /** Leak from every net to ground, so a net with nothing holding it still has a voltage. */
 const GMIN = 1e-9;
@@ -416,13 +416,13 @@ function opto(key: string, [a, k, r1, r2]: number[]): Device {
   return dev;
 }
 
-/** Every net the guitar's signal gets to: both ways through plain parts, but only from input to output of the rest. */
-function signalNets({ parts }: Netlist): Set<number> {
+/** Every net the guitar's signal gets to, and every one in a loop through an amplifying part, which is where an oscillator would be. Signals go both ways through plain parts, but only from input to output of the rest. */
+function signalNets({ parts }: Netlist): { heard: Set<number>; loops: Set<number> } {
   const power = [0, ...plusRails({ parts })];
   const ways = (p: NetPart): [number[], number[]][] => {
     const n = p.nets;
     const chip = CHIPS[p.model ?? ""];
-    if (chip) return chip.type === "ota" ? [[[n[1], n[2]], [n[0], n[5]]]] : chip.type === "bbd" ? [[[n[2]], [n[6], n[7]]]] : [];
+    if (chip) return chip.type === "ota" ? [[[n[1], n[2], n[4]], [n[0], n[5]]], ...(chip.follower ? [[[n[0]], [n[5], n[7]]] as [number[], number[]]] : [])] : chip.line ? [[[n[chip.line.input]], chip.line.outs.map((o) => n[o])]] : chip.type === "echo" ? [[[n[15]], [n[14]]], [[n[14]], [n[11]]], [[n[12]], [n[13]]]] : [];
     if (p.kind === "U") return isDual(p.model) ? [[[n[1], n[2]], [n[0]]], [[n[4], n[5]], [n[6]]]] : [[[n[1], n[2]], [n[5]]]];
     if (p.kind === "Q") return [[[n[1], n[2]], [n[0], n[2]]]];
     if (p.kind === "J" || p.kind === "M") return [[n, [n[0], n[2]]]];
@@ -430,12 +430,20 @@ function signalNets({ parts }: Netlist): Set<number> {
     return [[n, n]];
   };
   const all = parts.reduce<[number[], number[]][]>((list, p) => list.concat(ways(p)), []);
-  const heard = new Set(parts.filter((p) => p.kind === "IN" || p.kind === "RET").map((p) => p.nets[0]));
-  for (let size = -1; size !== heard.size; ) {
-    size = heard.size;
-    all.forEach(([from, to]) => from.some((n) => heard.has(n)) && to.forEach((n) => power.includes(n) || heard.add(n)));
-  }
-  return heard;
+  const reach = (start: number[]) => {
+    const nets = new Set(start.filter((n) => !power.includes(n)));
+    for (let size = -1; size !== nets.size; ) {
+      size = nets.size;
+      all.forEach(([from, to]) => from.some((n) => nets.has(n)) && to.forEach((n) => power.includes(n) || nets.add(n)));
+    }
+    return nets;
+  };
+  const loops = new Set<number>();
+  parts.filter((p) => ["Q", "J", "M"].includes(p.kind) || isChip(p.kind)).flatMap(ways).forEach(([from, to]) => to.forEach((out) => {
+    const nets = reach([out]);
+    if (from.some((n) => n !== out && nets.has(n))) nets.forEach((n) => from.some((i) => i !== out && reach([n]).has(i)) && loops.add(n));
+  }));
+  return { heard: reach(parts.filter((p) => p.kind === "IN" || p.kind === "RET").map((p) => p.nets[0])), loops };
 }
 
 /** What sets a clock chip's speed: the smallest capacitor on OX1, whether OX2 is in use, whether a PNP on OX3 refills it as it drains, and a diode that gives it a head start. */
@@ -718,7 +726,7 @@ export class Sim {
       this.latches(this.system).forEach((yes, e) => this.devices[e].amp && (this.devices[e].amp!.latching = yes));
       this.delays.forEach((d, i) => {
         const old = previous.delays.find((o) => o.id === d.id);
-        if (old) this.delays[i] = Object.assign(d, { buckets: old.buckets, out: old.out });
+        if (old?.buckets.pulses === d.buckets.pulses) this.delays[i] = Object.assign(d, { buckets: old!.buckets, out: old!.out });
       });
       for (const p of netlist.parts) previous.parts.find((o) => o.id === p.id)?.nets.forEach((net, pin) => (this.x[p.nets[pin]] = previous.x[net]));
       for (const p of this.ports) p.wave = previous.ports.find((o) => o.id === p.id)?.wave ?? 0;
@@ -744,9 +752,9 @@ export class Sim {
     } else {
       this.settle();
       // An oscillator can balance perfectly at rest, like a pencil on its tip. The surge as the power comes on tips a
-      // real one, so do the same where the guitar doesn't go, and barely touch the rest or it would pop.
-      const heard = signalNets(netlist);
-      for (const s of this.storage) if (!s.inductor && heard.size) s.h1 = s.h2 += heard.has(s.a) || heard.has(s.b) ? 1e-4 : 0.3;
+      // real one, so do the same in loops the guitar doesn't go to, and barely touch the rest or it would pop.
+      const { heard, loops } = signalNets(netlist);
+      for (const s of this.storage) if (!s.inductor && heard.size) s.h1 = s.h2 += heard.has(s.a) || heard.has(s.b) || !(loops.has(s.a) || loops.has(s.b)) ? 1e-4 : 0.3;
       let at = 0;
       for (const d of this.devices) {
         if (d.amp?.latching) {
@@ -854,6 +862,8 @@ export class Sim {
         device(opamp(`${p.id}a`, "output A", [n[2], n[1], n[0], n[7], n[3]], m, this.dt, volts));
         return device(opamp(`${p.id}b`, "output B", [n[4], n[5], n[6], n[7], n[3]], m, this.dt, volts));
       }
+      case "PT":
+        return this.chip(p, netlist, device);
       case "OPTO":
         return device(opto(p.id, p.nets));
     }
@@ -861,7 +871,7 @@ export class Sim {
 
   private chip(p: NetPart, netlist: Netlist, device: (d: Device) => void) {
     const n = p.nets;
-    const { type, follower: follows, plus, minus } = CHIPS[p.model!];
+    const { type, line, follower: follows, plus, minus } = CHIPS[p.model!];
     const volts = (net: number) => this.x[net];
     if (type === "ota") {
       device(ota(p.id, [n[2], n[1], follows ? n[0] : n[5], n[4], n[6], n[3]], volts));
@@ -892,16 +902,40 @@ export class Sim {
       };
       return;
     }
+    if (type === "echo") {
+      // What each pin sits at, as measured by madbean in the Dragonfish.
+      hold(1, 1e3, () => supply() / 2);
+      hold(4, 200, () => supply() / 2);
+      hold(5, 100, () => supply() / 2);
+      hold(6, 1e3, () => supply() * 0.11);
+      hold(7, 1e3, () => supply() * 0.17);
+      for (const pin of [8, 9, 10]) hold(pin, 5.6e3, () => supply() / 2);
+      const filter: Opamp = { about: "", dual: true, low: 0.75, high: 0.75, gbw: 1, slew: 1 };
+      device(opamp(`${p.id}a`, "filter 1", [n[1], n[15], n[14], n[0], n[2]], filter, this.dt, volts));
+      device(opamp(`${p.id}b`, "filter 2", [n[1], n[12], n[13], n[0], n[2]], filter, this.dt, volts));
+      // shortcut: a clean echo, without the real chip's hiss and grit on long delays; add them if delays sound too polite.
+      const echo: Delay = {
+        id: p.id,
+        buckets: new Buckets(1, 1 << 17),
+        input: () => (supply() < 3 ? volts(n[minus]) + supply() / 2 : volts(n[14])),
+        rate: () => 1 / echoTime(supply() / 2 / Math.max(1e-6, (volts(n[minus]) + supply() / 2 - volts(n[5])) / 100)),
+        out: 0,
+      };
+      this.delays.push(echo);
+      this.held.push({ net: n[11], g: 1 / 100, volts: () => echo.out });
+      return;
+    }
+    const { stages, input, outs } = line!;
     const delay: Delay = {
       id: p.id,
-      buckets: new Buckets(),
-      input: () => volts(n[0]) + (supply() < 3 ? 0 : squash(volts(n[2]) - volts(n[0]), supply())),
+      buckets: new Buckets(stages / 2, stages > 1024 ? 1 << 17 : 1 << 14),
+      input: () => volts(n[0]) + (supply() < 3 ? 0 : squash(volts(n[input]) - volts(n[0]), supply())),
       rate: () => (this.clocks[`${n[1]},${n[5]}`] ?? this.clocks[`${n[5]},${n[1]}`])?.() ?? 0,
       out: 0,
     };
     this.delays.push(delay);
     // Its output transistors can only pull up, but the resistor to ground they always have does the rest.
-    for (const pin of [6, 7]) this.held.push({ net: n[pin], g: 1 / 1e3, volts: () => delay.out });
+    for (const pin of outs) this.held.push({ net: n[pin], g: 1 / 1e3, volts: () => delay.out });
   }
 
   /** `dc`: capacitors open, inductors shorted (the resting state). */

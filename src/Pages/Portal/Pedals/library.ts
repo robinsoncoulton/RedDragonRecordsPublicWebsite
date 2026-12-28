@@ -110,12 +110,18 @@ export const JFETS: Record<string, Described & { p?: true; vto: number; beta: nu
   "J175 (P-channel)": { p: true, vto: -4, beta: 1e-3, lambda: 0.01, order: "DGS", about: "A P-channel switching JFET, about 125 Ω when on." },
 };
 
-export const MOSFETS: Record<string, Described & { vto: number; beta: number; cgs: number; cgd: number; order: string }> = {
+export const MOSFETS: Record<string, Described & { vto: number; beta: number; cgs: number; cgd: number; order: string; p?: true; lambda?: number }> = {
   BS170: { vto: 1.8, beta: 0.06, cgs: 24e-12, cgd: 7e-12, order: "DGS", about: "The small MOSFET of most boosters. Static can kill its gate, so touch something earthed before you handle it." },
   "2N7000": { vto: 2, beta: 0.05, cgs: 20e-12, cgd: 5e-12, order: "SGD", about: "Nearly the same as a BS170 with the legs the other way round." },
   IRF510: { vto: 3.5, beta: 1.5, cgs: 160e-12, cgd: 20e-12, order: "GDS", about: "A power MOSFET (TO-220 case with a metal tab). Its large gate capacitance dulls the treble after a high-resistance source." },
   IRF520: { vto: 3.5, beta: 3, cgs: 300e-12, cgd: 40e-12, order: "GDS", about: "A larger IRF510: more current, and more treble lost at the gate." },
+  // Fitted to the typical curves in TI's data sheet. The legs are those of a stand-in on its own: the chip has no such package.
+  "CD4007 (N-channel)": { vto: 1.4, beta: 0.27e-3, lambda: 0.01, cgs: 3e-12, cgd: 2e-12, order: "DGS", about: "One of the three N-channel transistors in a CD4007 logic chip, drawn on its own. On the chip, drain, gate and source are pins 8, 6, 7; 5, 3, 4; or 12, 10, 9. Pin 7 must go to ground." },
+  "CD4007 (P-channel)": { p: true, vto: 1.4, beta: 0.27e-3, lambda: 0.01, cgs: 3e-12, cgd: 2e-12, order: "DGS", about: "One of the three P-channel transistors in a CD4007 logic chip, drawn on its own. On the chip, drain, gate and source are pins 13, 6, 14; 1, 3, 2; or 12, 10, 11. Pin 14 must go to the + supply." },
 };
+
+/** Works upside down, with its emitter or source towards the + supply. */
+export const isP = (model = "") => !!(BJTS[model]?.pnp || JFETS[model]?.p || MOSFETS[model]?.p);
 
 export interface Opamp extends Described {
   dual: boolean;
@@ -143,6 +149,7 @@ export const OPAMPS: Record<string, Opamp> = {
   LF353: { dual: true, low: 1.5, high: 1.5, gbw: 4, slew: 13, about: "An older relative of the TL072, with a little more noise." },
   TL082: { dual: true, low: 1.5, high: 1.5, gbw: 3, slew: 13, about: "A TL072 without the low-noise promise." },
   TL062: { dual: true, low: 1.5, high: 1.5, gbw: 1, slew: 3.5, about: "The low-power TL072. Kind to batteries, but slower and noisier." },
+  TL022: { dual: true, low: 1, high: 1, gbw: 0.5, slew: 0.5, about: "A very low-power dual op-amp from the 1970s. Slow, so high treble sags when it's asked for gain. A TL062 is the usual stand-in." },
   LM1458: { dual: true, low: 1.5, high: 1.5, gbw: 1, slew: 0.5, about: "Two 741s in one chip." },
   LM358: { dual: true, low: 0.02, high: 1.5, gbw: 0.7, slew: 0.3, about: "Works down to ground on a single supply, so it suits LFOs. Slow, and its crossover distortion (not simulated) makes it a poor choice for clean audio." },
   TLC2272: { dual: true, low: 0.05, high: 0.05, gbw: 2.2, slew: 3.6, about: "Swings right to both supplies, giving the most headroom from 9 V. Never give it more than 16 V." },
@@ -158,9 +165,11 @@ export const OPAMPS: Record<string, Opamp> = {
   CA3140: { dual: false, low: 0.1, high: 2.5, gbw: 4.5, slew: 9, spare: { 8: "Strobe: turns the output off. Leave it empty." }, about: "MOSFET inputs that barely load anything, and it works down to ground. Clips unevenly on 9 V." },
 };
 
-/** Chips that aren't op-amps. `pins`: name and job of each, 1 to 8. */
+/** Chips that aren't op-amps. `pins`: name and job of each, in order. */
 export interface Chip extends Described {
-  type: "ota" | "bbd" | "clock";
+  type: "ota" | "bbd" | "clock" | "echo";
+  /** Bucket brigades only: how many there are, and which pins (from 0) the signal goes in and comes out of. */
+  line?: { stages: number; input: number; outs: number[] };
   /** OTA only: has a Darlington follower on its output. */
   follower?: true;
   /** Which pins (from 0) take + and ground. */
@@ -189,14 +198,41 @@ export const CHIPS: Record<string, Chip> = {
     pins: [["OTA output", "The amplifier's own output, a current. A capacitor here makes a filter or a slow ramp."], ...OTA_INPUTS, ["follower output", "Follows pin 1, about 1.2 V lower, and can drive other stages."], ["+ supply", "To +9 V."], ["follower supply", "Feeds the follower. Usually joined to +9 V."]],
   },
   MN3207: {
-    type: "bbd", plus: 4, minus: 0, spare: [6, 7],
+    type: "bbd", plus: 4, minus: 0, spare: [6, 7], line: { stages: 1024, input: 2, outs: [6, 7] },
     about: "A bucket-brigade delay: 1024 tiny capacitors that pass the signal along like a line of people with buckets. Each clock tick moves it on, so a faster clock means a shorter delay. It needs an MN3102 to drive it. Modern copies are sold as V3207 or BL3207.",
     pins: [["ground", "Ground."], ["clock 1", "From the MN3102's clock 1."], ["input", "The signal, sitting a little above half the supply. Too loud and it distorts."], ["gate bias", "From the MN3102's pin 8: just under the supply."], ["+ supply", "4 to 10 V."], ["clock 2", "From the MN3102's clock 2, which ticks opposite to clock 1."], ["output 1", OUT_1], ["output 2", OUT_1]],
   },
+  MN3205: {
+    type: "bbd", plus: 4, minus: 0, spare: [2, 3], line: { stages: 4096, input: 6, outs: [2, 3] },
+    about: "A bucket-brigade delay four times as long as the MN3207, for echoes of up to about 300 ms. The slow clock that needs also dulls the treble, which is the sound of analog delay. Modern copies are sold as V3205; keep those under 8 V. Its pins are in a different order from the MN3207's.",
+    pins: [["ground", "Ground."], ["clock 2", "From the MN3102's clock 2."], ["output 1", OUT_1], ["output 2", OUT_1], ["+ supply", "4 to 9 V."], ["clock 1", "From the MN3102's clock 1, which ticks opposite to clock 2."], ["input", "The signal, sitting a little above half the supply. Too loud and it distorts."], ["gate bias", "From the MN3102's pin 8: just under the supply."]],
+  },
+  PT2399: {
+    type: "echo", plus: 0, minus: 2, spare: [4],
+    about: "A digital echo chip from karaoke machines, and the heart of most small delay pedals. One resistor sets the delay, from about 30 ms to 600 ms. It also has two op-amps for filtering what goes in and comes out. Never give it more than 6 V.",
+    pins: [
+      ["+ supply", "5 V, from a regulator. More than 6 V destroys it."],
+      ["reference", "Half the supply, made inside. Needs a big capacitor to ground."],
+      ["ground", "Ground for the sound."],
+      ["digital ground", "Ground for the memory. Join it to pin 3."],
+      ["clock out", "The memory's clock, for measuring. Usually left empty."],
+      ["delay time", "The resistor from here to ground sets the delay: about 11 ms for each kΩ, on top of 28 ms. Keep at least 1 kΩ, or the chip can lock up when it's switched on."],
+      ["control 1", "Needs 100 nF to ground."],
+      ["control 0", "Needs 100 nF to ground."],
+      ["integrator 1 out", "Joins pin 10 through 100 nF."],
+      ["integrator 1 in", "Joins pin 9 through 100 nF."],
+      ["integrator 2 in", "Joins pin 12 through 100 nF."],
+      ["delayed signal", "The echo, straight from the memory and still rough, so it needs a filter."],
+      ["filter 2 in", "The − input of the second op-amp, usually a filter for the echo."],
+      ["filter 2 out", "The second op-amp's output."],
+      ["filter 1 out", "The first op-amp's output. Whatever is here goes into the memory."],
+      ["filter 1 in", "The − input of the first op-amp, where the guitar and the repeats are mixed."],
+    ],
+  },
   MN3102: {
     type: "clock", plus: 0, minus: 2, spare: [5],
-    about: "The clock for an MN3207. A small capacitor and what charges it set its speed, and so the delay. A slow oscillator changing that current is what makes chorus and flanging. Modern copies are sold as V3102 or BL3102.",
-    pins: [["+ supply", "4 to 10 V."], ["clock 1", "To the MN3207's clock 1."], ["ground", "Ground."], ["clock 2", "To the MN3207's clock 2."], ["OX3", "Oscillator output, to the timing capacitor."], ["OX2", "Oscillator output, to the timing resistor. Left empty when a transistor sets the speed instead."], ["OX1", "Oscillator input. The capacitor here and the current through it set the clock's speed."], ["gate bias", "To the MN3207's pin 4."]],
+    about: "The clock for an MN3207 or MN3205. A small capacitor and what charges it set its speed, and so the delay. A slow oscillator changing that current is what makes chorus and flanging. Modern copies are sold as V3102 or BL3102.",
+    pins: [["+ supply", "4 to 10 V."], ["clock 1", "To the delay chip's clock 1."], ["ground", "Ground."], ["clock 2", "To the delay chip's clock 2."], ["OX3", "Oscillator output, to the timing capacitor."], ["OX2", "Oscillator output, to the timing resistor. Left empty when a transistor sets the speed instead."], ["OX1", "Oscillator input. The capacitor here and the current through it set the clock's speed."], ["gate bias", "To the delay chip's gate bias pin."]],
   },
 };
 /** Two op-amps in one case; an unknown model is taken for one. */
@@ -238,6 +274,7 @@ export const SHEETS: Record<string, string> = {
   "2N7000": "https://www.onsemi.com/pdf/datasheet/nds7002a-d.pdf",
   "TL072": "https://www.ti.com/lit/ds/symlink/tl072.pdf",
   "TL071": "https://www.ti.com/lit/ds/symlink/tl071.pdf",
+  "TL022": "https://www.ti.com/lit/ds/symlink/tl022.pdf",
   "TL062": "https://www.ti.com/lit/ds/symlink/tl062.pdf",
   "TL061": "https://www.ti.com/lit/ds/symlink/tl061.pdf",
   "TL081": "https://www.ti.com/lit/ds/symlink/tl081.pdf",
@@ -265,6 +302,8 @@ export const SHEETS: Record<string, string> = {
   "CA3080": "https://www.komponenten.es.aau.dk/fileadmin/komponenten/Data_Sheet/Linear/CA3080.pdf",
   "CA3094": "https://shop.griederbauteile.ch/en/info/c/CA3094AE.pdf",
   "MN3207": "https://electricdruid.net/wp-content/uploads/2015/07/MN3207-1024-Stage-Delay-Line.pdf",
+  "MN3205": "https://cricklewoodelectronics.com/Datasheets/v3205d.pdf",
+  "PT2399": "https://www.rigpix.com/components/pt2399.pdf",
   "MN3102": "https://electricdruid.net/wp-content/uploads/2015/07/MN3207-1024-Stage-Delay-Line.pdf",
   "CA3140": "https://www.renesas.com/en/document/dst/ca3140-ca3140a-datasheet",
 };

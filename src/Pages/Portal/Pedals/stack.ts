@@ -1,6 +1,6 @@
 // Keeps parts that cross on the board from hiding each other, by moving their bodies along or beside their leads.
 
-import { ROW_Y, parseHole } from "./netlist";
+import { placeOf } from "./netlist";
 import { KINDS, Part } from "./parts";
 
 /** How far a part's body sits from the middle of its leads: along them, and to one side. In hole spacings. */
@@ -16,14 +16,9 @@ const REACH = 0.65;
 const ASIDE = [0, 0.5, -0.5, 1, -1, 1.5, -1.5];
 const ALONG = [0, 0.5, -0.5, 1, -1, 1.5, -1.5, 2, -2, 3, -3];
 
-const at = (hole: string): Point => {
-  const { row, col } = parseHole(hole)!;
-  return [col, ROW_Y[row]];
-};
-
 /** The ends and middle of a body, which stand for all of it. */
 export function body(part: Part, { along, aside }: Nudge): Point[] {
-  const [[ax, ay], [bx, by]] = part.at.map(at);
+  const [[ax, ay], [bx, by]] = part.at.map(placeOf);
   const length = Math.hypot(bx - ax, by - ay) || 1;
   const [ux, uy] = [(bx - ax) / length, (by - ay) / length];
   const [x, y] = [(ax + bx) / 2 + ux * along - uy * aside, (ay + by) / 2 + uy * along + ux * aside];
@@ -40,9 +35,9 @@ const hasBody = (p: Part) => ["R", "C", "L", "D"].includes(p.kind);
 export function nudges(parts: Part[]): Record<string, Nudge> {
   const found: Record<string, Nudge> = {};
   // Transistors, switches and pots can't move, so the rest keeps clear of their legs.
-  const laid: Point[][] = parts.filter((p) => KINDS[p.kind].shape === "row").map((p) => p.at.map(at));
+  const laid: Point[][] = parts.filter((p) => KINDS[p.kind].shape === "row").map((p) => p.at.map(placeOf));
   parts.filter(hasBody).forEach((part) => {
-    const [[ax, ay], [bx, by]] = part.at.map(at);
+    const [[ax, ay], [bx, by]] = part.at.map(placeOf);
     const room = Math.max(0, Math.hypot(bx - ax, by - ay) / 2 - REACH - RADIUS);
     const near = laid.filter((other) => other.some(([x, y]) => Math.hypot(x - (ax + bx) / 2, y - (ay + by) / 2) < 6));
     let best: Nudge = { along: 0, aside: 0 };

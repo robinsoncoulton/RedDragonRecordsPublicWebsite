@@ -4,7 +4,7 @@ import { resistorBands } from "./colourCode";
 import { drawSchematic } from "./layout";
 import { Netlist, parseHole, stripOf } from "./netlist";
 import { BJTS } from "./library";
-import { KINDS, LABELS, Part, pinInfo, pinOrder, specOf } from "./parts";
+import { KINDS, LABELS, Part, pinInfo, pinOrder, specOf, isChip } from "./parts";
 
 export interface Step {
   part: Part;
@@ -64,9 +64,10 @@ function noteFor(part: Part): string {
       if (kind === "Q" && BJTS[model]?.can) return "This comes in a round metal can, so go by the leg names and check them against its datasheet.";
       return `Flat side facing ${reversed ? "away from you, towards the top of the board" : "you, towards the bottom of the board"}. Makers differ, so check the legs against its datasheet.`;
     case "U":
+    case "PT":
       return "It straddles the gap down the middle, with the notch to the left.";
     case "BAT":
-      return "Last of all. Check the board against the picture first, because this makes it live.";
+      return "Last of all. If there is more than one breadboard, join each one's rails to the next one's first. Check the board against the picture first, because this makes it live.";
     default:
       return "";
   }
@@ -86,9 +87,15 @@ export function buildSteps(parts: Part[], netlist: Netlist): Step[] {
       note: noteFor(part),
       leads: pinOrder(part).map((pin, i) => {
         const plain = ["a", "b"].includes(pins[pin]) || (part.kind === "C" && (part.value ?? 0) < 1e-6);
-        const name = plain ? `End ${i + 1}` : part.kind === "U" ? `Pin ${pins[pin]} (${pinInfo(part)[pin].name})` : part.kind === "POT" && pins[pin] !== "wiper" ? `Lug ${pins[pin]}` : pins[pin][0].toUpperCase() + pins[pin].slice(1);
+        const name = plain ? `End ${i + 1}` : isChip(part.kind) ? `Pin ${pins[pin]} (${pinInfo(part)[pin].name})` : part.kind === "POT" && pins[pin] !== "wiper" ? `Lug ${pins[pin]}` : pins[pin][0].toUpperCase() + pins[pin].slice(1);
         return { name, hole: holeName(part.at[i]) };
       }),
     };
   });
+}
+
+/** The part just put on the board, for the guide to go to. Not a wire that came with it, or from laying the board out again. */
+export function addedPart(before: Part[], after: Part[]): Part | undefined {
+  const added = after.filter((p) => !before.some((o) => o.id === p.id));
+  return added.filter((p) => p.kind !== "WIRE").pop() ?? (added.length === 1 && after.length === before.length + 1 ? added[0] : undefined);
 }

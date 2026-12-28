@@ -1,10 +1,11 @@
 import React from "react";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
-import { COLUMNS, Netlist, ROW_Y, footprint, isFree, joints, parseHole, plusRails, shifted, stripOf } from "./netlist";
+import { COLUMNS, Netlist, PITCH, ROW_Y, boardOf, columnsOf, footprint, isFree, joints, parseHole, placeOf, plusRails, shifted, stripOf } from "./netlist";
 import { resistorBands } from "./colourCode";
 import { Heat, shade } from "./heat";
-import { Circuit, KINDS, Kind, Part, formatValue, isJack } from "./parts";
+import { Moving, moment, useMotion } from "./motion";
+import { Circuit, KINDS, Kind, Part, formatValue, inStep, isJack, isChip } from "./parts";
 import { Nudge, nudges } from "./stack";
 
 /** What the pointer is over: a part, or everything connected together at one voltage. */
@@ -24,35 +25,43 @@ export function scrollTo(svg: SVGSVGElement, x: number, y: number, ifHidden: boo
   box.scrollTo({ left: x * svg.clientWidth - box.clientWidth / 2, top: y * svg.clientHeight - box.clientHeight / 2, behavior: "smooth" });
 }
 
+/** The width that shows all of a drawing in its box, `ratio` times as wide as it's tall, unless that's too small to read. The box says how tall it is in `--tall`. */
+export const fitted = (ratio: number, least: number, zoom: number) => `calc(max(min(100%, ${ratio} * var(--tall)), ${least}px) * ${zoom})`;
+
 export type Hover = { part: string } | { net: number } | null;
 
 /** Hole spacing in drawing units. */
 const P = 14;
-const BOARD_W = (COLUMNS + 1) * P;
 const BOARD_H = 21 * P;
 const SIDE = 120;
 /** Parts keep their holes on both. A perfboard's pads join nothing, so there the strips in use become wires underneath. */
 export const SURFACES = ["Breadboard", "Perfboard", "Perfboard, solder side"] as const;
 export type Surface = typeof SURFACES[number];
 /** Every pad of the even grid, including the rows a breadboard leaves out, as circles in one path. */
-const PADS = Array.from({ length: COLUMNS * 20 }, (_, i) => `M${((i % COLUMNS) + 1) * P - 4.2} ${(Math.floor(i / COLUMNS) + 1) * P}a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0`).join("");
-const DRILLED = Array.from({ length: COLUMNS * 20 }, (_, i) => `M${((i % COLUMNS) + 1) * P - 2} ${(Math.floor(i / COLUMNS) + 1) * P}a2 2 0 1 0 4 0a2 2 0 1 0-4 0`).join("");
+const padsOf = (columns: number) => Array.from({ length: columns * 20 }, (_, i) => `M${((i % columns) + 1) * P - 4.2} ${(Math.floor(i / columns) + 1) * P}a4.2 4.2 0 1 0 8.4 0a4.2 4.2 0 1 0-8.4 0`).join("");
+const drilledOf = (columns: number) => Array.from({ length: columns * 20 }, (_, i) => `M${((i % columns) + 1) * P - 2} ${(Math.floor(i / columns) + 1) * P}a2 2 0 1 0 4 0a2 2 0 1 0-4 0`).join("");
 /** Bare board either side of the pads, where the mounting holes go. */
 const MARGIN = 1.6 * P;
 const EDGE = "#8b8674";
 
 type Point = { x: number; y: number };
 const holeAt = (hole: string): Point => {
-  const { row, col } = parseHole(hole)!;
-  return { x: col * P, y: ROW_Y[row] * P };
+  if (hole[0] === "~") {
+    const [x, y] = hole.slice(1).split(",").map(Number);
+    return { x, y };
+  }
+  const [x, y] = placeOf(hole);
+  return { x: x * P, y: y * P };
 };
 const ALL_ROWS = Object.keys(ROW_Y);
-const HOLES = ALL_ROWS.flatMap((row) => Array.from({ length: COLUMNS }, (_, i) => `${row}${i + 1}`));
+const RAILS = ALL_ROWS.filter((r) => r.length === 2);
+const holesOf = (columns: number) => ALL_ROWS.flatMap((row) => Array.from({ length: columns }, (_, i) => `${row}${i + 1}`));
 
-const nearestHole = ({ x, y }: Point): string | null => {
-  const col = Math.round(x / P);
-  const row = ALL_ROWS.reduce((best, r) => (Math.abs(ROW_Y[r] * P - y) < Math.abs(ROW_Y[best] * P - y) ? r : best));
-  return col >= 1 && col <= COLUMNS && Math.abs(ROW_Y[row] * P - y) < P * 0.8 ? `${row}${col}` : null;
+const nearestHole = ({ x, y }: Point, columns: number): string | null => {
+  const board = Math.min(boardOf(columns), Math.max(0, Math.floor(y / P / PITCH)));
+  const [across, down] = [Math.round(x / P), y / P - board * PITCH];
+  const row = ALL_ROWS.reduce((best, r) => (Math.abs(ROW_Y[r] - down) < Math.abs(ROW_Y[best] - down) ? r : best));
+  return across >= 1 && across <= COLUMNS && Math.abs(ROW_Y[row] - down) < 0.8 ? `${row}${board * COLUMNS + across}` : null;
 };
 
 const WIRES = ["#d33", "#2f6fde", "#2a9d3a", "#e8a213", "#8a3fb5", "#e06c1f"];
@@ -138,7 +147,8 @@ const Leaded: React.FC<{ part: Part; colour: string; nudge?: Nudge }> = ({ part,
     const metal = /1N400|1N581|Zener/.test(part.model ?? "");
     body = led ? (
       <>
-        <circle r={7} fill={led} fillOpacity={0.75} stroke="#0006" />
+        <circle r={7} fill={led} stroke="#0006" />
+        <circle r={7} fill="#000" opacity={0.35} />
         <line x1={5} x2={5} y1={-5} y2={5} stroke="#fff" strokeWidth={1.4} />
       </>
     ) : (
@@ -176,18 +186,20 @@ const Rigid: React.FC<{ part: Part }> = ({ part }) => {
   const c = centre(legs);
   const top = parseHole(part.at[0])!.row <= "e";
   const shortModel = (part.model ?? "").replace(/ \(.*/, "");
-  if (part.kind === "U")
+  if (isChip(part.kind)) {
+    const half = part.at.length / 4;
     return (
       <>
         {legs.map((l, i) => (
           <rect key={i} x={l.x - 2} y={l.y - 3} width={4} height={6} fill="#b8bcc2" />
         ))}
-        <rect x={c.x - 2 * P} y={c.y - P * 1.2} width={4 * P} height={P * 2.4} rx={2} fill="#1b1b1f" stroke="#000" />
-        <path d={`M${c.x - 2 * P} ${c.y - 4} a4 4 0 0 1 0 8`} fill="#3b3b42" />
-        <circle cx={c.x - 1.5 * P} cy={c.y + P * 0.8} r={1.8} fill="#777" />
+        <rect x={c.x - half * P} y={c.y - P * 1.2} width={2 * half * P} height={P * 2.4} rx={2} fill="#1b1b1f" stroke="#000" />
+        <path d={`M${c.x - half * P} ${c.y - 4} a4 4 0 0 1 0 8`} fill="#3b3b42" />
+        <circle cx={c.x - (half - 0.5) * P} cy={c.y + P * 0.8} r={1.8} fill="#777" />
         <Label x={c.x} y={c.y}>{shortModel}</Label>
       </>
     );
+  }
   if (part.kind === "POT") {
     const away = top ? -1 : 1;
     const y = c.y + away * P * 1.3;
@@ -229,24 +241,38 @@ const Rigid: React.FC<{ part: Part }> = ({ part }) => {
   );
 };
 
-/** shortcut: three jacks a side fit in view; tighten or grow the view for more. */
-const offBoardY = (part: Part, slot: number) => (part.kind === "BAT" ? 55 + slot * 80 : 175 + slot * 45);
+/** Room under a board for the jacks of send and return loops. The gap to the next board leaves as much. */
+const LOOPS = 56;
+/** Where the jacks and batteries are drawn: beside the board, but sends and returns below it, next to their own loop. */
+function placesOf(parts: Part[], width: number): Record<string, Point> {
+  const places: Record<string, Point> = {};
+  const on = (p: Part) => boardOf(parseHole(p.at[0])!.col);
+  parts.filter((p) => isOffBoard(p) && !isLoop(p)).forEach((p) => {
+    const slot = parts.filter((o) => isOffBoard(o) && !isLoop(o) && on(o) === on(p) && onRight(o) === onRight(p) && (o.kind === "BAT") === (p.kind === "BAT")).indexOf(p);
+    places[p.id] = { x: onRight(p) ? width + 72 : -72, y: on(p) * PITCH * P + (p.kind === "BAT" ? 55 + slot * 80 : 175 + slot * 45) };
+  });
+  const next: number[] = [];
+  parts.filter(isLoop).sort((a, b) => holeAt(a.at[0]).x - holeAt(b.at[0]).x).forEach((p) => {
+    places[p.id] = { x: Math.max(next[on(p)] ?? 0, holeAt(p.at[0]).x), y: on(p) * PITCH * P + BOARD_H + LOOPS - 24 };
+    next[on(p)] = places[p.id].x + 62;
+  });
+  return places;
+}
 
-/** Jacks and battery sit beside the board on flying leads. `slot` separates several of one kind. */
-const OffBoard: React.FC<{ part: Part; slot: number }> = ({ part, slot }) => {
+/** A jack or battery on its flying leads. */
+const OffBoard: React.FC<{ part: Part; place: Point }> = ({ part, place: { x, y } }) => {
   const right = onRight(part);
-  const x = right ? BOARD_W + 72 : -72;
-  const y = offBoardY(part, slot);
+  const loop = isLoop(part);
   return (
     <>
       {part.at.map((h, i) => {
         const p = holeAt(h);
-        const from = { x: x + (right ? -26 : 26), y: y + (i ? 9 : -9) };
+        const from = loop ? { x: x + (i ? 9 : -9), y: y - 16 } : { x: x + (right ? -26 : 26), y: y + (i ? 9 : -9) };
         const bend = right ? -40 : 40;
         return (
           <path
             key={i}
-            d={`M${from.x} ${from.y} C${from.x + bend} ${from.y} ${p.x - bend} ${p.y} ${p.x} ${p.y}`}
+            d={loop ? `M${from.x} ${from.y} C${from.x} ${from.y - 20} ${p.x} ${p.y + 20} ${p.x} ${p.y}` : `M${from.x} ${from.y} C${from.x + bend} ${from.y} ${p.x - bend} ${p.y} ${p.x} ${p.y}`}
             stroke={i ? "#222" : part.kind === "BAT" ? "#d33" : "#e8a213"}
             strokeWidth={2.6}
             fill="none"
@@ -272,8 +298,8 @@ const OffBoard: React.FC<{ part: Part; slot: number }> = ({ part, slot }) => {
 };
 
 /** Glow behind a part, for the heatmap and the selected part, edged so neighbours stay apart. */
-const Halo: React.FC<{ part: Part; slot: number; colour: string; nudge?: Nudge }> = ({ part, slot, colour, nudge }) => {
-  if (isOffBoard(part)) return <rect x={(onRight(part) ? BOARD_W + 72 : -72) - 36} y={offBoardY(part, slot) - 22} width={72} height={44} rx={10} fill={colour} />;
+const Halo: React.FC<{ part: Part; place: Point; colour: string; nudge?: Nudge }> = ({ part, place, colour, nudge }) => {
+  if (isOffBoard(part)) return <rect x={place.x - 36} y={place.y - 22} width={72} height={44} rx={10} fill={colour} />;
   const legs = part.at.map(holeAt);
   if (KINDS[part.kind].shape === "leads") {
     const d = `M${[legs[0], middle(part, nudge), legs[1]].map((l) => `${l.x} ${l.y}`).join("L")}`;
@@ -281,13 +307,13 @@ const Halo: React.FC<{ part: Part; slot: number; colour: string; nudge?: Nudge }
   }
   const c = centre(legs);
   if (part.kind === "POT") return <circle cx={c.x} cy={c.y + (parseHole(part.at[0])!.row <= "e" ? -1 : 1) * P * 1.3} r={P * 1.75} fill={colour} stroke={EDGE} strokeWidth={0.8} />;
-  const [w, h] = part.kind === "U" ? [4.8, 3.4] : [part.at.length + 0.7, 2.2];
+  const [w, h] = isChip(part.kind) ? [part.at.length / 2 + 0.8, 3.4] : [part.at.length + 0.7, 2.2];
   return <rect x={c.x - (w * P) / 2} y={c.y - (h * P) / 2} width={w * P} height={h * P} rx={8} fill={colour} stroke={EDGE} strokeWidth={0.8} />;
 };
 
-const PartView: React.FC<{ part: Part; slot: number; wire: string; nudge?: Nudge }> = ({ part, slot, wire, nudge }) =>
+const PartView: React.FC<{ part: Part; place: Point; wire: string; nudge?: Nudge }> = ({ part, place, wire, nudge }) =>
   isOffBoard(part) ? (
-    <OffBoard part={part} slot={slot} />
+    <OffBoard part={part} place={place} />
   ) : KINDS[part.kind].shape === "leads" ? (
     <Leaded part={part} colour={wire} nudge={nudge} />
   ) : (
@@ -295,10 +321,23 @@ const PartView: React.FC<{ part: Part; slot: number; wire: string; nudge?: Nudge
   );
 
 const isOffBoard = (p: Part) => p.kind === "BAT" || isJack(p.kind);
+const isLoop = (p: Part) => p.kind === "SEND" || p.kind === "RET";
 /** Signals leave on the right and arrive on the left. */
 const onRight = (p: Part) => p.kind === "OUT" || p.kind === "SEND";
 /** Chips at the bottom, then the other parts that can't move aside, then wires, with the small parts on top. */
 const layer = (p: Part) => (isOffBoard(p) ? 0 : KINDS[p.kind].shape === "dip" ? 1 : KINDS[p.kind].shape === "row" ? 2 : p.kind === "WIRE" ? 3 : 4);
+
+/** A part as the board shows it, on its own, for a button. Outlined, as the black ones would be lost on a dark one. */
+export const PartIcon: React.FC<{ part: Part }> = ({ part }) => {
+  const right = onRight(part);
+  const at = isLoop(part) ? ["~-9,-60", "~9,-60"] : isOffBoard(part) ? [`~${right ? -60 : 60},-9`, `~${right ? -60 : 60},9`] : KINDS[part.kind].shape === "leads" ? ["~-28,0", "~28,0"] : footprint(part.kind, "a2")!;
+  const { x, y } = centre(isOffBoard(part) ? [{ x: 0, y: 0 }] : at.map(holeAt));
+  return (
+    <svg viewBox={`${x - 32} ${y - 26 - (part.kind === "POT" ? P * 0.9 : 0)} 64 52`} aria-hidden style={{ filter: "drop-shadow(0 0 0.5px #bbb) drop-shadow(0 0 0.5px #bbb)" }}>
+      <PartView part={{ ...part, at }} place={{ x: 0, y: 0 }} wire={WIRES[1]} />
+    </svg>
+  );
+};
 
 export const Board: React.FC<{
   circuit: Circuit;
@@ -311,18 +350,27 @@ export const Board: React.FC<{
   progress: Progress | null;
   /** The parts of the section being pointed at; the rest step back. */
   only: Set<string> | null;
-  /** Shrinks to fit beside the schematic. */
-  narrow: boolean;
+  /** How brightly the LEDs shine, 0–1. The ones left out are dark. */
+  glow: Record<string, number>;
   surface: Surface;
   zoom: number;
   onPlace: (kind: Kind, holes: string[]) => void;
   onMove: (id: string, holes: string[]) => void;
   onSelect: (id: string | null) => void;
   onHover: (hover: Hover, at: { x: number; y: number }) => void;
-}> = ({ circuit, netlist, tool, selected, hover, heat, progress, only, narrow, surface, zoom, onPlace, onMove, onSelect, onHover }) => {
+  /** Whether to show how the board got from what it was to this. */
+  moving: boolean;
+  onMoved: () => void;
+}> = ({ moving, onMoved, circuit, netlist, tool, selected, hover, heat, progress, only, glow, surface, zoom, onPlace, onMove, onSelect, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const svg = React.useRef<SVGSVGElement>(null);
+  const columns = columnsOf(circuit.parts);
+  const boardW = (COLUMNS + 1) * P;
+  const boards = Array.from({ length: columns / COLUMNS }, (_, i) => i);
+  const last = boards.length - 1;
+  const height = last * PITCH * P + BOARD_H + 16 + (circuit.parts.some((p) => isLoop(p) && boardOf(parseHole(p.at[0])!.col) === last) ? LOOPS : 0);
+  const drawn = React.useMemo(() => ({ holes: holesOf(columns), pads: padsOf(COLUMNS), drilled: drilledOf(COLUMNS) }), [columns]);
   const [pointer, setPointer] = React.useState<string | null>(null);
   const [firstLead, setFirstLead] = React.useState<string | null>(null);
   const [drag, setDrag] = React.useState<{ id: string; lead: number | null; from: string; holes: string[] | null } | null>(null);
@@ -338,13 +386,22 @@ export const Board: React.FC<{
     const part = step ?? picked.current;
     if (!part || !svg.current) return;
     const c = centre(part.at.map(holeAt));
-    scrollTo(svg.current, ((flipped ? BOARD_W - c.x : c.x) + SIDE) / (BOARD_W + 2 * SIDE), (c.y + 8) / (BOARD_H + 16), !step);
-  }, [step, selected, zoom, flipped]);
+    scrollTo(svg.current, ((flipped ? boardW - c.x : c.x) + SIDE) / (boardW + 2 * SIDE), (c.y + 8) / height, !step);
+  }, [step, selected, zoom, flipped, boardW, height]);
+
+  // Brings a group picked out in the schematic into view.
+  React.useEffect(() => {
+    const holes = only && circuit.parts.filter((p) => only.has(p.id)).flatMap((p) => p.at);
+    if (!holes?.length || !svg.current) return;
+    const c = centre(holes.map(holeAt));
+    scrollTo(svg.current, ((flipped ? boardW - c.x : c.x) + SIDE) / (boardW + 2 * SIDE), (c.y + 8) / height, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- editing the circuit shouldn't scroll
+  }, [only]);
 
   const toHole = (e: React.PointerEvent) => {
     const m = svg.current!.getScreenCTM()!.inverse();
     const x = e.clientX * m.a + m.e;
-    return nearestHole({ x: flipped ? BOARD_W - x : x, y: e.clientY * m.d + m.f });
+    return nearestHole({ x: flipped ? boardW - x : x, y: e.clientY * m.d + m.f }, columns);
   };
   const partUnder = (e: React.PointerEvent) => (e.target as Element).closest("[data-part]")?.getAttribute("data-part") ?? null;
   /** Every part at the pointer, topmost first, but a part's body before another's thin leads across it. */
@@ -361,7 +418,7 @@ export const Board: React.FC<{
   const landing = (hole: string | null): string[] | null => {
     if (!tool || !hole) return null;
     if (KINDS[tool].shape === "leads") return firstLead ? [firstLead, hole] : [hole];
-    return footprint(tool, hole);
+    return footprint(tool, hole, columns);
   };
   const ghost = drag ? drag.holes : landing(pointer);
   const ghostFits = !!ghost && isFree(circuit, ghost, drag?.id);
@@ -399,7 +456,7 @@ export const Board: React.FC<{
     if (drag) {
       const part = circuit.parts.find((p) => p.id === drag.id);
       if (!part || !hole) return;
-      const holes = drag.lead !== null ? part.at.map((h, i) => (i === drag.lead ? hole : h)) : shifted(part.at, drag.from, hole);
+      const holes = drag.lead !== null ? part.at.map((h, i) => (i === drag.lead ? hole : h)) : shifted(part.at, drag.from, hole, columns);
       setDrag({ ...drag, holes: hole === drag.from ? null : holes });
       return onHover(null, { x: 0, y: 0 });
     }
@@ -419,29 +476,33 @@ export const Board: React.FC<{
   const hotPart = hover && "part" in hover ? hover.part : null;
   const hotNet = hover && "net" in hover ? hover.net : null;
   const selectedPart = circuit.parts.find((p) => p.id === selected);
-  const parts = [...circuit.parts].sort((a, b) => layer(a) - layer(b));
+  const motion = useMotion(circuit.parts, moving, onMoved);
+  const going = motion?.filter(({ change }) => change.how === "out").map(({ change }) => change.from!) ?? [];
+  const parts = [...inStep(circuit.parts), ...going].sort((a, b) => layer(a) - layer(b));
+  const midway: Record<string, Moving> = {};
+  motion?.forEach(({ change, t }) => (midway[(change.to ?? change.from!).id] = moment(change, t, holeAt)));
   const nudge = React.useMemo(() => nudges(circuit.parts), [circuit.parts]);
   const here = (p: Part) => !progress || progress.placed.has(p.id);
-  /** Wires go with the section when they join its parts to something, other than power. */
-  const inside = new Set(only ? netlist.parts.filter((p) => only.has(p.id)).flatMap((p) => p.nets).filter((n) => n !== 0 && !plus.includes(n)) : []);
-  const shown = (p: Part) => !only || only.has(p.id) || (p.kind === "WIRE" && inside.has(netlist.strips[stripOf(p.at[0])]));
-  const slots: Record<string, number> = {};
+  /** Wires go with the section when they join its parts to something, other than by a rail. */
+  const inside = new Set(only ? netlist.parts.filter((p) => only.has(p.id)).flatMap((p) => p.nets).filter((n) => n !== 0 && !plus.includes(n) && n !== netlist.strips["b+"]) : []);
+  const legsIn = new Set(only ? circuit.parts.filter((p) => only.has(p.id)).flatMap((p) => p.at.map(stripOf)) : []);
+  const shown = (p: Part) => !only || only.has(p.id) || (p.kind === "WIRE" && (inside.has(netlist.strips[stripOf(p.at[0])]) || p.at.some((h) => !/[+-]/.test(h) && legsIn.has(stripOf(h)))));
+  const places = placesOf(parts, boardW);
   const perf = surface !== "Breadboard";
-  const soldered = perf ? joints(parts.filter(here)) : {};
-  const under = (strip: string) => {
-    const [a, b] = soldered[strip].map(holeAt);
+  const soldered = perf ? joints(parts.filter(here)) : [];
+  const under = (ends: [string, string]) => {
+    const [a, b] = ends.map(holeAt);
     return `M${a.x} ${a.y}L${b.x} ${b.y}`;
   };
   /** Lettering on the board. */
   const print = perf ? "#e6f2ea" : EDGE;
-  parts.forEach((p) => (slots[p.id] = isOffBoard(p) ? parts.filter((o) => isOffBoard(o) && onRight(o) === onRight(p) && (o.kind === "BAT") === (p.kind === "BAT")).indexOf(p) : 0));
 
   const solder = (
     <g style={{ pointerEvents: "none" }}>
-      {Object.keys(soldered).map((strip) => (
-        <g key={strip} strokeLinecap="round">
-          <path d={under(strip)} stroke={heat?.nets ? EDGE : "#0e3d23"} strokeWidth={heat?.nets ? 12 : 4.6} />
-          <path d={under(strip)} stroke={heat?.nets ? shade(heat.nets[netlist.strips[strip]] ?? 0) : "#c3c9ce"} strokeWidth={heat?.nets ? 11 : 3} />
+      {soldered.map(({ strip, ends }) => (
+        <g key={ends.join()} strokeLinecap="round">
+          <path d={under(ends)} stroke={heat?.nets ? EDGE : "#0e3d23"} strokeWidth={heat?.nets ? 12 : 4.6} />
+          <path d={under(ends)} stroke={heat?.nets ? shade(heat.nets[netlist.strips[strip]] ?? 0) : "#c3c9ce"} strokeWidth={heat?.nets ? 11 : 3} />
         </g>
       ))}
       {parts.filter((p) => perf && here(p)).map((p) => p.at.map((h) => <circle key={h} cx={holeAt(h).x} cy={holeAt(h).y} r={4.6} fill="#d3d8dc" stroke="#7d858b" strokeWidth={0.7} />))}
@@ -449,7 +510,7 @@ export const Board: React.FC<{
   );
   const holes = (
     <g style={{ pointerEvents: "none" }}>
-      {HOLES.map((h) => {
+      {drawn.holes.map((h) => {
         const { x, y } = holeAt(h);
         const hot = hotNet !== null && netlist.strips[stripOf(h)] === hotNet;
         if (perf) return hot && <circle key={h} cx={x} cy={y} r={4.6} fill="none" stroke="#fff" strokeWidth={1.8} />;
@@ -462,10 +523,10 @@ export const Board: React.FC<{
   return (
     <svg
       ref={svg}
-      viewBox={`${-SIDE} -8 ${BOARD_W + 2 * SIDE} ${BOARD_H + 16}`}
+      viewBox={`${-SIDE} -8 ${boardW + 2 * SIDE} ${height}`}
       role="img"
       aria-label={`${surface}: ${circuit.name}`}
-      style={{ display: "block", width: `${zoom * 100}%`, minWidth: (narrow ? 640 : 900) * zoom, touchAction: tool || selected ? "none" : "auto", cursor: tool ? "crosshair" : "default" }}
+      style={{ display: "block", width: fitted((boardW + 2 * SIDE) / height, 640, zoom), flexShrink: 0, margin: "auto", touchAction: tool || selected ? "none" : "auto", cursor: tool ? "crosshair" : "default" }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
@@ -475,52 +536,70 @@ export const Board: React.FC<{
       }}
     >
       <style>{".mirrored text { transform: scaleX(-1); transform-box: fill-box; transform-origin: center; }"}</style>
-      <g className={flipped ? "mirrored" : undefined} transform={flipped ? `translate(${BOARD_W} 0) scale(-1 1)` : undefined}>
+      <g className={flipped ? "mirrored" : undefined} transform={flipped ? `translate(${boardW} 0) scale(-1 1)` : undefined}>
+      {/* The rails carry on from board to board. */}
+      {last > 0 && RAILS.filter((r) => netlist.strips[r] !== undefined).map((r, i) => {
+        const net = netlist.strips[r];
+        const x = boardW + 5 + i * 5;
+        return (
+          <g key={r} fill="none" strokeWidth={2.4} strokeLinejoin="round" stroke={heat?.nets ? shade(heat.nets[net] ?? 0) : net === 0 ? colors.textMuted : plus.includes(net) ? "#d33" : "#e8a213"}>
+            <path d={`M${x} ${ROW_Y[r] * P}V${(ROW_Y[r] + last * PITCH) * P}${boards.map((b) => `M${boardW - P / 2} ${(ROW_Y[r] + b * PITCH) * P}H${x}`).join("")}`} />
+          </g>
+        );
+      })}
+      {boards.map((b) => (
+      <g key={b} transform={`translate(0 ${b * PITCH * P})`}>
       {perf ? (
         <>
-          <rect x={-MARGIN} width={BOARD_W + 2 * MARGIN} height={BOARD_H} rx={3} fill="#1f7a4a" stroke="#0e3d23" />
-          {[-MARGIN / 2, BOARD_W + MARGIN / 2].map((x) => [1, 20].map((y) => <circle key={`${x} ${y}`} cx={x} cy={y * P} r={6} fill={colors.surface} stroke="#0e3d23" />))}
-          <path d={PADS} fill="#c08a3e" />
-          <path d={DRILLED} fill="#0b2415" />
+          <rect x={-MARGIN} width={boardW + 2 * MARGIN} height={BOARD_H} rx={3} fill="#1f7a4a" stroke="#0e3d23" />
+          {[-MARGIN / 2, boardW + MARGIN / 2].map((x) => [1, 20].map((y) => <circle key={`${x} ${y}`} cx={x} cy={y * P} r={6} fill={colors.surface} stroke="#0e3d23" />))}
+          <path d={drawn.pads} fill="#c08a3e" />
+          <path d={drawn.drilled} fill="#0b2415" />
         </>
       ) : (
         <>
-          <rect width={BOARD_W} height={BOARD_H} rx={6} fill="#efece2" stroke="#b9b4a3" />
-          <rect y={ROW_Y.e * P + P} width={BOARD_W} height={P} fill="#d9d5c6" />
+          <rect width={boardW} height={BOARD_H} rx={6} fill="#efece2" stroke="#b9b4a3" />
+          <rect y={ROW_Y.e * P + P} width={boardW} height={P} fill="#d9d5c6" />
           {[[0.4, "#d33"], [2.6, "#2456c9"], [18.4, "#2456c9"], [20.6, "#d33"]].map(([y, colour]) => (
-            <line key={y} x1={P / 2} x2={BOARD_W - P / 2} y1={Number(y) * P} y2={Number(y) * P} stroke={String(colour)} />
+            <line key={y} x1={P / 2} x2={boardW - P / 2} y1={Number(y) * P} y2={Number(y) * P} stroke={String(colour)} />
           ))}
         </>
       )}
       {Array.from({ length: COLUMNS }, (_, i) => i + 1)
         .filter((c) => c === 1 || c % 5 === 0)
         .map((c) => (
-          <Label key={c} x={c * P} y={(perf ? 0.35 : 3.7) * P} fill={print}>{c}</Label>
+          <Label key={c} x={c * P} y={(perf ? 0.35 : 3.7) * P} fill={print}>{b * COLUMNS + c}</Label>
         ))}
       {ALL_ROWS.map((r) => (
         <Label key={r} x={P * (perf ? 0.2 : 0.35)} y={ROW_Y[r] * P} fill={print}>{r.length === 2 ? r[1].replace("-", "−") : r}</Label>
+      ))}
+      </g>
       ))}
       {!flipped && solder}
       {heat?.nets && !perf &&
         Object.keys(netlist.strips).map((strip) => {
           const fill = shade(heat.nets![netlist.strips[strip]] ?? 0);
           const rail = ROW_Y[strip];
+          const top = holeAt(`${strip[0] === "t" ? "a" : "f"}${strip.slice(1)}`.replace(/[+-]$/, "1"));
           return rail !== undefined ? (
-            <rect key={strip} x={P / 2} y={rail * P - 5.5} width={BOARD_W - P} height={11} rx={4} fill={fill} stroke={EDGE} strokeWidth={0.7} />
+            <React.Fragment key={strip}>
+              {boards.map((b) => <rect key={b} x={P / 2} y={(rail + b * PITCH) * P - 5.5} width={boardW - P} height={11} rx={4} fill={fill} stroke={EDGE} strokeWidth={0.7} />)}
+            </React.Fragment>
           ) : (
-            <rect key={strip} x={Number(strip.slice(1)) * P - 5.5} y={ROW_Y[strip[0] === "t" ? "a" : "f"] * P - 5.5} width={11} height={4 * P + 11} rx={4} fill={fill} stroke={EDGE} strokeWidth={0.7} />
+            <rect key={strip} x={top.x - 5.5} y={top.y - 5.5} width={11} height={4 * P + 11} rx={4} fill={fill} stroke={EDGE} strokeWidth={0.7} />
           );
         })}
       {!flipped && holes}
-      {heat?.parts && parts.filter((p) => heat.parts![p.id] !== undefined && here(p)).map((p) => <Halo key={p.id} part={p} slot={slots[p.id]} colour={shade(heat.parts![p.id])} nudge={nudge[p.id]} />)}
-      {selectedPart && !drag && (
+      {heat?.parts && parts.filter((p) => heat.parts![p.id] !== undefined && here(p)).map((p) => <Halo key={p.id} part={p} place={places[p.id]} colour={shade(heat.parts![p.id])} nudge={nudge[p.id]} />)}
+      {selectedPart && !drag && !motion && (
         <g opacity={0.65} style={{ pointerEvents: "none" }}>
-          <Halo part={selectedPart} slot={slots[selectedPart.id]} colour={colors.primary} nudge={nudge[selectedPart.id]} />
+          <Halo part={selectedPart} place={places[selectedPart.id]} colour={colors.primary} nudge={nudge[selectedPart.id]} />
         </g>
       )}
       {parts.map((p) => {
-        const slot = slots[p.id];
-        const lit = p.id === selected || p.id === hotPart || p.id === progress?.current.id;
+        const m = midway[p.id];
+        const c = m && (m.scale !== 1 ? centre(p.at.map(holeAt)) : { x: 0, y: 0 });
+        const lit = m?.active || p.id === selected || p.id === hotPart || p.id === progress?.current.id;
         const net = netlist.strips[stripOf(p.at[0])] ?? -1;
         const wire = heat?.nets ? shade(heat.nets[net] ?? 0) : heat ? "#a8a498" : wireColour(p, net, plus);
         return (
@@ -531,8 +610,30 @@ export const Board: React.FC<{
             style={{ cursor: tool ? "crosshair" : "grab", filter: lit ? `drop-shadow(0 0 2.5px ${colors.primary}) drop-shadow(0 0 1px ${colors.primary})` : undefined, pointerEvents: tool ? "none" : undefined }}
           >
             <g opacity={heat && p.kind !== "WIRE" ? 0.6 : 1} style={{ filter: heat && p.kind !== "WIRE" ? "grayscale(1)" : undefined }}>
-              <PartView part={p} slot={slot} wire={wire} nudge={nudge[p.id]} />
+              {m ? (
+                <g opacity={m.opacity} transform={`translate(${c.x} ${c.y - m.lift * P}) scale(${m.scale}) translate(${-c.x} ${-c.y})`}>
+                  <PartView part={m.part} place={places[p.id]} wire={wire} nudge={nudge[p.id]} />
+                </g>
+              ) : (
+                <PartView part={p} place={places[p.id]} wire={wire} nudge={nudge[p.id]} />
+              )}
             </g>
+          </g>
+        );
+      })}
+      {/* The light is over everything near it. From underneath, the board hides it. */}
+      {!flipped && !motion && parts.filter((p) => glow[p.id] && shown(p) && here(p)).map((p) => {
+        const { x, y } = middle(p, nudge[p.id]);
+        const colour = /^LED (\w+)/.exec(p.model!)![1];
+        return (
+          <g key={p.id} opacity={glow[p.id]} style={{ pointerEvents: "none", transition: "opacity 50ms linear" }}>
+            <radialGradient id={`glow-${colour}`}>
+              <stop offset="0.25" stopColor={colour} stopOpacity={0.85} />
+              <stop offset="1" stopColor={colour} stopOpacity={0} />
+            </radialGradient>
+            <circle cx={x} cy={y} r={30} fill={`url(#glow-${colour})`} />
+            <circle cx={x} cy={y} r={7} fill={colour} />
+            <circle cx={x} cy={y} r={4} fill="#fff" opacity={0.85} />
           </g>
         );
       })}
@@ -540,6 +641,7 @@ export const Board: React.FC<{
       {flipped && holes}
       {!tool &&
         !drag &&
+        !motion &&
         selectedPart?.at.map((h, i) => {
           const { x, y } = holeAt(h);
           return <circle key={h} data-lead={i} cx={x} cy={y} r={5} fill={colors.primary} stroke="#fff" strokeWidth={1.2} style={{ cursor: "move" }} />;
