@@ -1,4 +1,4 @@
-import { SUMS, SumName, answer, filled, missing, read, show } from "./sums";
+import { SUMS, SumName, answer, asJavaScript, filled, missing, read, show } from "./sums";
 
 const EXAMPLES: Record<SumName, Record<string, number>> = {
   divider: { top: 17e3, bottom: 15e3, left: 15 / 32 },
@@ -20,6 +20,10 @@ const EXAMPLES: Record<SumName, Record<string, number>> = {
   ota: { current: 180e-6, load: 18e3, shrink: 48, gain: 1.2825 },
   clock: { R: 22e3, C: 100e-12, delay: 4.95e-3 },
   comb: { delay: 2.4e-3, f: 208.33 },
+  steps: { volts: 2.5, number: 512 },
+  memory: { bytes: 1500, rate: 6000, delay: 0.25 },
+  fade: { R: 100e3, C: 4.7e-6, time: 0.47 },
+  inverting: { feedback: 47e3, input: 10e3, gain: 4.7 },
 };
 
 it.each(Object.entries(EXAMPLES))("%s: works out each value from the others", (name, values) => {
@@ -31,6 +35,27 @@ it.each(Object.entries(EXAMPLES))("%s: works out each value from the others", (n
     // Every other value appears in the sum as a number.
     Object.keys(others).forEach((o) => expect(filled(sum, v, others)).toContain(show(others[o], sum.vars[o].unit)));
   });
+});
+
+it.each(Object.entries(EXAMPLES))("%s: the JavaScript gives the same answers", (name, values) => {
+  const worked = { sum: name as SumName, with: {}, note: "" };
+  Object.keys(values).forEach((v) => {
+    const { [v]: expected, ...others } = values;
+    // eslint-disable-next-line no-new-func
+    expect(new Function(asJavaScript(worked, v, others).replace(/^(find\w+\(\{)$/m, "return $1"))() / expected).toBeCloseTo(1, 2);
+  });
+});
+
+it("writes the JavaScript with the parts beside their numbers", () => {
+  expect(asJavaScript({ sum: "cutoff", with: {}, note: "", parts: { R: "R4 R5", C: "C3" } }, "C", { R: 2200, f: 1500 })).toBe(`// Where a filter starts cutting
+function findC({ R, f }) {
+  return 1 / (2 * Math.PI * R * f);
+}
+
+findC({
+  R: 2.2e3, // 2.2 kΩ: R4, R5
+  f: 1.5e3, // 1.5 kHz
+}); // 48.23e-9, which is 48.2 nF`);
 });
 
 it("reads and writes values the way the parts do", () => {

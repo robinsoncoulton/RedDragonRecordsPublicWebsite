@@ -153,6 +153,7 @@ export const OPAMPS: Record<string, Opamp> = {
   LM1458: { dual: true, low: 1.5, high: 1.5, gbw: 1, slew: 0.5, about: "Two 741s in one chip." },
   LM358: { dual: true, low: 0.02, high: 1.5, gbw: 0.7, slew: 0.3, about: "Works down to ground on a single supply, so it suits LFOs. Slow, and its crossover distortion (not simulated) makes it a poor choice for clean audio." },
   TLC2272: { dual: true, low: 0.05, high: 0.05, gbw: 2.2, slew: 3.6, about: "Swings right to both supplies, giving the most headroom from 9 V. Never give it more than 16 V." },
+  MCP6002: { dual: true, low: 0.025, high: 0.025, gbw: 1, slew: 0.6, about: "A cheap op-amp made for 5 V, whose output swings right to both supplies. The usual partner for an Arduino, as it can't send it more than it can take. Never give it more than 6 V." },
   TL071: { dual: false, low: 1.5, high: 1.5, gbw: 3, slew: 13, about: "One TL072 op-amp on its own. It has the same pins as a 741, so it drops straight in." },
   LM741: { dual: false, low: 1.5, high: 1.5, gbw: 1, slew: 0.5, about: "The original everyday op-amp. Slow, so treble falls away at high gain; that's part of the Distortion+ sound." },
   TL061: { dual: false, low: 1.5, high: 1.5, gbw: 1, slew: 3.5, about: "The low-power TL071." },
@@ -165,11 +166,25 @@ export const OPAMPS: Record<string, Opamp> = {
   CA3140: { dual: false, low: 0.1, high: 2.5, gbw: 4.5, slew: 9, spare: { 8: "Strobe: turns the output off. Leave it empty." }, about: "MOSFET inputs that barely load anything, and it works down to ground. Clips unevenly on 9 V." },
 };
 
+/** A row of buckets: how many, and its pins (from 0). */
+interface Line {
+  stages: number;
+  input: number;
+  outs: number[];
+  clocks: [number, number];
+  /** Where the signal should sit and how far it can swing before it squashes, as shares of the supply. */
+  middle: number;
+  room: number;
+}
 /** Chips that aren't op-amps. `pins`: name and job of each, in order. */
 export interface Chip extends Described {
-  type: "ota" | "bbd" | "clock" | "echo";
-  /** Bucket brigades only: how many there are, and which pins (from 0) the signal goes in and comes out of. */
-  line?: { stages: number; input: number; outs: number[] };
+  type: "ota" | "bbd" | "clock" | "echo" | "compander" | "switch" | "comparator" | "divider" | "inverter" | "nano" | "digipot";
+  /** Digital pots only: end to end, ohms. */
+  ohms?: number;
+  /** Bucket brigades only: each delay line in the chip. */
+  lines?: Line[];
+  /** Which pins (from 0) signals or clocks go in and come out of. Not for OTAs, and bucket brigades have `lines`. */
+  paths?: [number[], number[]][];
   /** OTA only: has a Darlington follower on its output. */
   follower?: true;
   /** Which pins (from 0) take + and ground. */
@@ -185,7 +200,37 @@ const OTA_INPUTS: [string, string][] = [
   ["− supply", "Ground in a 9 V pedal."],
   ["bias current", "The volume control: the current fed in here sets how strongly the chip amplifies. Always feed it through a resistor, because more than 2 mA destroys the chip."],
 ];
+/** The MN3207's data sheet gives 2.5% distortion at 0.36 V rms on 5 V, and more room on more. */
+const MN = { middle: 0.56, room: 0.19 };
 const OUT_1 = "The delayed signal. It takes turns with the other output, so join them to fill in each other's gaps.";
+/** From tests of one by J. B. Calvert, University of Denver: 2 V from top to bottom at 3.86 V on a 12 V supply. */
+const SAD = { middle: 0.32, room: 0.17 };
+const OUT_SAD = "The delayed signal. It needs a resistor to ground. Join both of a line's outputs to fill in each other's gaps, or join an unused one to the + supply.";
+const CAPACITOR = "Smooths the level that sets the gain. Bigger is smoother but slower: 1 µF takes about 10 ms.";
+const DETECTOR = "What sets the gain: louder here means more gain for the gain cell. Needs a capacitor in series.";
+const CELL = "The signal whose gain is varied, on its way to the op-amp's − input. Needs a capacitor in series.";
+const INVERTING = "The op-amp's − input. A resistor from here to ground lifts the output's resting voltage.";
+const TWENTY = "A 20 kΩ resistor inside, whose other end is the op-amp's − input. The way in for squeezing; joined to the output for stretching.";
+const TRIM = "Trims distortion. Leave it empty or give it a small capacitor to ground.";
+const WAY = "One of the two pins the common can be joined to. The signal goes either way.";
+const COMMON = "Joined to X or Y by its control.";
+const CONTROL = "Low joins the common to X, high to Y. Never leave it empty.";
+const FLIP = "Turns over at every tick, opposite to its partner.";
+const TICK = "Turns the outputs over each time it goes high.";
+const JK = "Join it to the + supply to halve the clock. Join it to ground if this half isn't used.";
+const RESET = "Join it to ground.";
+const INVERT = "Join it to ground if it isn't used.";
+const INVERTED = "The opposite of its input.";
+const inverter = (n: number): [string, string][] => [[`output ${n}`, INVERTED], [`input ${n}`, INVERT]];
+const DIGITAL = "Switches between 0 and 5 V, or reads whether something else has.";
+const PWM = "A digital pin that can also flick on and off too fast to see, which averages out to anything from 0 to 5 V.";
+const ANALOG = "Reads a voltage from 0 to 5 V as a number from 0 to 1023. Can be a digital pin instead.";
+const DIGIPOT: [string, string][] = [
+  ["select", "Low while it's being spoken to. It moves when this goes high again."], ["clock", "Each tick takes in one more bit. From the Arduino's D13."], ["data in", "The bits themselves. From the Arduino's D11."], ["ground", "Ground."],
+  ["A", "One end of the track. The wiper is here at 255."], ["wiper", "The sliding tap."], ["B", "The other end. The wiper is here at 0."], ["+ supply", "5 V, from the Arduino."],
+];
+/** The library's name for the Arduino, the only one of its kind. */
+export const NANO = "Arduino Nano";
 export const CHIPS: Record<string, Chip> = {
   CA3080: {
     type: "ota", plus: 6, minus: 3, spare: [0, 7],
@@ -198,17 +243,17 @@ export const CHIPS: Record<string, Chip> = {
     pins: [["OTA output", "The amplifier's own output, a current. A capacitor here makes a filter or a slow ramp."], ...OTA_INPUTS, ["follower output", "Follows pin 1, about 1.2 V lower, and can drive other stages."], ["+ supply", "To +9 V."], ["follower supply", "Feeds the follower. Usually joined to +9 V."]],
   },
   MN3207: {
-    type: "bbd", plus: 4, minus: 0, spare: [6, 7], line: { stages: 1024, input: 2, outs: [6, 7] },
+    type: "bbd", plus: 4, minus: 0, spare: [6, 7], lines: [{ stages: 1024, input: 2, outs: [6, 7], clocks: [1, 5], ...MN }],
     about: "A bucket-brigade delay: 1024 tiny capacitors that pass the signal along like a line of people with buckets. Each clock tick moves it on, so a faster clock means a shorter delay. It needs an MN3102 to drive it. Modern copies are sold as V3207 or BL3207.",
     pins: [["ground", "Ground."], ["clock 1", "From the MN3102's clock 1."], ["input", "The signal, sitting a little above half the supply. Too loud and it distorts."], ["gate bias", "From the MN3102's pin 8: just under the supply."], ["+ supply", "4 to 10 V."], ["clock 2", "From the MN3102's clock 2, which ticks opposite to clock 1."], ["output 1", OUT_1], ["output 2", OUT_1]],
   },
   MN3205: {
-    type: "bbd", plus: 4, minus: 0, spare: [2, 3], line: { stages: 4096, input: 6, outs: [2, 3] },
+    type: "bbd", plus: 4, minus: 0, spare: [2, 3], lines: [{ stages: 4096, input: 6, outs: [2, 3], clocks: [1, 5], ...MN }],
     about: "A bucket-brigade delay four times as long as the MN3207, for echoes of up to about 300 ms. The slow clock that needs also dulls the treble, which is the sound of analog delay. Modern copies are sold as V3205; keep those under 8 V. Its pins are in a different order from the MN3207's.",
     pins: [["ground", "Ground."], ["clock 2", "From the MN3102's clock 2."], ["output 1", OUT_1], ["output 2", OUT_1], ["+ supply", "4 to 9 V."], ["clock 1", "From the MN3102's clock 1, which ticks opposite to clock 2."], ["input", "The signal, sitting a little above half the supply. Too loud and it distorts."], ["gate bias", "From the MN3102's pin 8: just under the supply."]],
   },
   PT2399: {
-    type: "echo", plus: 0, minus: 2, spare: [4],
+    type: "echo", plus: 0, minus: 2, spare: [4], paths: [[[15], [14]], [[14], [11]], [[12], [13]]],
     about: "A digital echo chip from karaoke machines, and the heart of most small delay pedals. One resistor sets the delay, from about 30 ms to 600 ms. It also has two op-amps for filtering what goes in and comes out. Never give it more than 6 V.",
     pins: [
       ["+ supply", "5 V, from a regulator. More than 6 V destroys it."],
@@ -234,7 +279,61 @@ export const CHIPS: Record<string, Chip> = {
     about: "The clock for an MN3207 or MN3205. A small capacitor and what charges it set its speed, and so the delay. A slow oscillator changing that current is what makes chorus and flanging. Modern copies are sold as V3102 or BL3102.",
     pins: [["+ supply", "4 to 10 V."], ["clock 1", "To the delay chip's clock 1."], ["ground", "Ground."], ["clock 2", "To the delay chip's clock 2."], ["OX3", "Oscillator output, to the timing capacitor."], ["OX2", "Oscillator output, to the timing resistor. Left empty when a transistor sets the speed instead."], ["OX1", "Oscillator input. The capacitor here and the current through it set the clock's speed."], ["gate bias", "To the delay chip's gate bias pin."]],
   },
+  LM311: {
+    type: "comparator", plus: 7, minus: 3, spare: [4, 5], paths: [[[1, 2], [6]]],
+    about: "A comparator: its output is off while pin 2 is higher than pin 3, and pulls down to ground when it isn't. Let it empty a small capacitor through a diode and it makes a clock whose speed a voltage controls. That is the only job it's simulated in here.",
+    pins: [["output ground", "Where the output pulls down to. Ground."], ["+ input", "The voltage the ramp climbs to. Higher means a slower clock."], ["− input", "The ramp: a small capacitor to ground, filled by a steady current."], ["− supply", "Ground in a pedal."], ["balance", "Offset trim. Join it to pin 6 or leave it empty."], ["strobe", "Turns the output off. Join it to pin 5 or leave it empty."], ["output", "Only pulls down, so it needs a resistor to the + supply. A diode from pin 3 to here empties the capacitor."], ["+ supply", "To the + supply."]],
+  },
+  SAD1024: {
+    type: "bbd", plus: 6, minus: 0, spare: [3, 4, 5, 10, 11, 12],
+    lines: [{ stages: 512, input: 1, outs: [4, 5], clocks: [2, 7], ...SAD }, { stages: 512, input: 14, outs: [10, 11], clocks: [13, 9], ...SAD }],
+    about: "Two bucket-brigade delays of 512 stages each, from the 1970s, and the heart of early Electro-Harmonix and A/DA flangers. Use them one after the other for a longer delay, or side by side for a cleaner one. Long out of production, so expect to pay a lot, and beware of fakes.",
+    pins: [["ground", "Ground."], ["input A", "The first line's signal, sitting at about a third of the supply. Over about 2 V from top to bottom, it distorts."], ["clock 1 A", "Ticks opposite to clock 2."], ["spare", "Not connected inside. Join it to ground."], ["output A1", OUT_SAD], ["output A2", OUT_SAD], ["+ supply", "10 to 17 V."], ["clock 2 A", "Ticks opposite to clock 1."], ["gate bias", "A volt under the + supply, or joined to it."], ["clock 2 B", "Ticks opposite to clock 1."], ["output B2", OUT_SAD], ["output B1", OUT_SAD], ["spare", "Not connected inside. Join it to ground."], ["clock 1 B", "Ticks opposite to clock 2."], ["input B", "The second line's signal, like pin 2's."], ["ground", "Ground."]],
+  },
+  NE570: {
+    type: "compander", plus: 12, minus: 3, spare: [7, 8], paths: [[[2, 4, 5], [6]], [[13, 11, 10], [9]]],
+    about: "Two halves, each with a level detector, a gain it controls and an op-amp. One half squeezes loud and soft closer together before a noisy delay, and the other pulls them apart again after it, which hides the hiss. Also a fine compressor by itself. The SA571 has the same pins.",
+    pins: [["detector 1 capacitor", CAPACITOR], ["detector 1 in", DETECTOR], ["gain cell 1 in", CELL], ["ground", "Ground."], ["− input 1", INVERTING], ["resistor 1", TWENTY], ["output 1", "The first half's output."], ["trim 1", TRIM], ["trim 2", TRIM], ["output 2", "The second half's output."], ["resistor 2", TWENTY], ["− input 2", INVERTING], ["+ supply", "6 to 24 V."], ["gain cell 2 in", CELL], ["detector 2 in", DETECTOR], ["detector 2 capacitor", CAPACITOR]],
+  },
+  CD4053: {
+    type: "switch", plus: 15, minus: 7, spare: [0, 1, 2, 3, 4, 11, 12, 13, 14], paths: [[[11, 12], [13]], [[1, 0], [14]], [[4, 2], [3]]],
+    about: "Three switches worked by voltages, not fingers. Each joins its common pin to X when its control is low, or to Y when it's high. Lets one small switch, or an oscillator, change several connections at once. Never give it more than 18 V, and keep the signal between its supplies.",
+    pins: [["Y of B", WAY], ["X of B", WAY], ["Y of C", WAY], ["common C", COMMON], ["X of C", WAY], ["inhibit", "High turns all three off. Join it to ground."], ["− signal supply", "The lowest the signal goes. Ground in a pedal."], ["ground", "Ground."], ["control C", CONTROL], ["control B", CONTROL], ["control A", CONTROL], ["X of A", WAY], ["Y of A", WAY], ["common A", COMMON], ["common B", COMMON], ["+ supply", "3 to 18 V."]],
+  },
+  CD4027: {
+    type: "divider", plus: 15, minus: 7, spare: [0, 1, 13, 14], paths: [[[12, 9, 10], [14, 13]], [[2, 5, 4], [0, 1]]],
+    about: "Two flip-flops. With J and K held high, each turns over at every tick, so it halves a clock's speed and gives the two even, opposite ticks a delay chip needs. Simulated for that job only.",
+    pins: [["output 2", FLIP], ["opposite output 2", FLIP], ["clock 2", TICK], ["reset 2", RESET], ["K 2", JK], ["J 2", JK], ["set 2", RESET], ["ground", "Ground."], ["set 1", RESET], ["J 1", JK], ["K 1", JK], ["reset 1", RESET], ["clock 1", TICK], ["opposite output 1", FLIP], ["output 1", FLIP], ["+ supply", "3 to 18 V."]],
+  },
+  CD4009: {
+    type: "inverter", plus: 15, minus: 7, spare: [1, 3, 5, 9, 11, 12, 14], paths: [[2, 1], [4, 3], [6, 5], [8, 9], [10, 11], [13, 14]].map(([a, b]): [number[], number[]] => [[a], [b]]),
+    about: "Six strong inverters: each output is high when its input is low. Used a few side by side to drive delay chips, whose clock pins are hard to push. Simulated as logic only, not as a distortion.",
+    pins: [["output supply", "How high the outputs go. Usually joined to pin 16."], ...[1, 2, 3].flatMap(inverter), ["ground", "Ground."], ["input 4", INVERT], ["output 4", INVERTED], ["input 5", INVERT], ["output 5", INVERTED], ["spare", "Not connected inside."], ["input 6", INVERT], ["output 6", INVERTED], ["+ supply", "3 to 18 V."]],
+  },
+  MCP41010: {
+    type: "digipot", ohms: 10e3, plus: 7, minus: 3, spare: [4, 5, 6], paths: [[[4, 6], [5]]],
+    about: "A 10 kΩ pot turned by numbers instead of fingers. An Arduino sends it 0 to 255 and its wiper moves to that share of the track, starting halfway when it's switched on. Runs on 5 V, and the signal has to stay between ground and 5 V.",
+    pins: DIGIPOT,
+  },
+  MCP41100: {
+    type: "digipot", ohms: 100e3, plus: 7, minus: 3, spare: [4, 5, 6], paths: [[[4, 6], [5]]],
+    about: "The MCP41010 with a 100 kΩ track, for places where a pedal has a bigger pot.",
+    pins: DIGIPOT,
+  },
+  [NANO]: {
+    type: "nano", plus: 26, minus: 28, spare: Array.from({ length: 30 }, (_, i) => i), paths: [[[18, 19, 20, 21, 22, 23, 24, 25], [5, 7, 8, 11, 12, 13]]],
+    about: "A small computer that runs a program you write, called a sketch, over and over. It can read knobs and signals, work something out, and switch or dim whatever is on its pins. The Uno is the same computer on a bigger board. A real Nano is wider than this one, so on a breadboard it covers rows d to h.",
+    pins: [
+      ["D1 (TX)", `${DIGITAL} Also talks to your computer, so it's best left empty.`], ["D0 (RX)", `${DIGITAL} Also talks to your computer, so it's best left empty.`], ["reset", "Joined to ground for a moment, it starts the sketch again. Not simulated."], ["ground", "Ground. The same as pin 29."],
+      ["D2", DIGITAL], ["D3 (PWM)", PWM], ["D4", DIGITAL], ["D5 (PWM)", PWM], ["D6 (PWM)", PWM], ["D7", DIGITAL], ["D8", DIGITAL], ["D9 (PWM)", PWM], ["D10 (PWM)", PWM], ["D11 (PWM)", `${PWM} Also SPI's data out.`], ["D12", DIGITAL],
+      ["D13", `${DIGITAL} Also SPI's clock.`], ["3.3 V", "A steady 3.3 V out, for chips that need it."], ["AREF", "Leave it empty."],
+      ...Array.from({ length: 6 }, (_, i): [string, string] => [`A${i}`, ANALOG]), ["A6", "Reads a voltage from 0 to 5 V, and nothing else."], ["A7", "Reads a voltage from 0 to 5 V, and nothing else."],
+      ["5 V", "A steady 5 V out, made from VIN. Feed other 5 V chips from it."], ["reset", "The same as pin 3."], ["ground", "Ground. Join it to the pedal's."], ["VIN", "Its power: 7 to 12 V, such as the pedal's 9 V."],
+    ],
+  },
 };
+/** Which pins (from 0) a chip's signals go in and come out of. */
+export const pathsOf = ({ lines, paths = [] }: Chip): [number[], number[]][] => lines?.map((l) => [[l.input], l.outs]) ?? paths;
 /** Two op-amps in one case; an unknown model is taken for one. */
 export const isDual = (model = "") => OPAMPS[model]?.dual ?? !CHIPS[model];
 
@@ -305,5 +404,14 @@ export const SHEETS: Record<string, string> = {
   "MN3205": "https://cricklewoodelectronics.com/Datasheets/v3205d.pdf",
   "PT2399": "https://www.rigpix.com/components/pt2399.pdf",
   "MN3102": "https://electricdruid.net/wp-content/uploads/2015/07/MN3207-1024-Stage-Delay-Line.pdf",
+  "LM311": "https://www.ti.com/lit/ds/symlink/lm311.pdf",
+  "NE570": "https://www.onsemi.com/pdf/datasheet/ne570-d.pdf",
+  "CD4053": "https://www.ti.com/lit/ds/symlink/cd4053b.pdf",
+  "CD4027": "https://www.ti.com/lit/ds/symlink/cd4027b.pdf",
+  "CD4009": "https://www.ti.com/lit/ds/symlink/cd4009ub.pdf",
+  "MCP6002": "https://ww1.microchip.com/downloads/en/DeviceDoc/MCP6001-1R-1U-2-4-1-MHz-Low-Power-Op-Amp-DS20001733L.pdf",
+  "MCP41010": "https://ww1.microchip.com/downloads/en/DeviceDoc/11195c.pdf",
+  "MCP41100": "https://ww1.microchip.com/downloads/en/DeviceDoc/11195c.pdf",
+  "Arduino Nano": "https://docs.arduino.cc/resources/pinouts/A000005-full-pinout.pdf",
   "CA3140": "https://www.renesas.com/en/document/dst/ca3140-ca3140a-datasheet",
 };

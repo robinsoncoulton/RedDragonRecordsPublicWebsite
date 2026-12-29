@@ -1,3 +1,5 @@
+import type { Readings } from "./engine";
+import { stirs } from "./heat";
 import type { RigPlan } from "./rig";
 import type { FromWorker, ToWorker } from "./render.worker";
 import type { Heard } from "./signal";
@@ -8,6 +10,9 @@ const CHUNK = 2048;
 const LOOKAHEAD_S = 0.2;
 /** Chunks to look back over: about four seconds. */
 const KEPT = 94;
+/** Seconds without any movement before a stopped circuit is left to rest. Long enough for an oscillator to get going. */
+const REST_S = 5;
+
 
 /** Loops a guitar recording through the circuit and plays the result. */
 export class PedalPlayer {
@@ -15,6 +20,8 @@ export class PedalPlayer {
   /** Both are called as a chunk starts to be heard, which is a little after it's worked out. */
   onReport: (report: FromWorker) => void = () => {};
   onTraces: (traces: Float32Array[]) => void = () => {};
+  /** Whether the circuit is running with no guitar, because something in it moves by itself. */
+  onIdle: (idling: boolean) => void = () => {};
   /** The connection to send traces of, by net number. */
   probe = -1;
   /** The guitar and the output, before volume and speaker, for a spectrum. */
@@ -33,6 +40,13 @@ export class PedalPlayer {
   private run = 0;
   private playing = false;
   private queuedUntil = 0;
+  private idling = false;
+  /** When the next chunk is due and when anything last moved, in seconds, while idling. */
+  private due = 0;
+  private stirred = 0;
+  private before?: Readings;
+  /** An Arduino may sit still for a while between one thing and the next. */
+  private restless = false;
   /** What has been heard of the circuit as it is now, newest last. */
   private heard: { traces: Float32Array[]; probe: number }[] = [];
   /** Counts changes to the circuit. */
@@ -78,6 +92,37 @@ export class PedalPlayer {
     this.version++;
     this.heard = [];
     this.send({ type: "circuit", plan, sampleRate: SAMPLE_RATE, restart });
+    this.restless = plan.main.parts.some((p) => p.kind === "ARD");
+    this.idle();
+  }
+
+  /** Runs the circuit with no guitar and no sound, as one with a battery would, until nothing in it moves. */
+  private idle() {
+    if (this.playing) return;
+    this.stirred = performance.now() / 1000;
+    this.before = undefined;
+    if (this.idling) return;
+    this.idling = true;
+    this.due = this.stirred;
+    this.run++;
+    this.onIdle(true);
+    this.request();
+  }
+
+  private idled(report: FromWorker) {
+    const now = performance.now() / 1000;
+    if (this.restless || stirs(report.readings, this.before)) this.stirred = now;
+    this.before = report.readings;
+    this.onTraces(report.traces);
+    this.onReport(report);
+    if (now - this.stirred > REST_S) {
+      this.idling = false;
+      return this.onIdle(false);
+    }
+    // One that can't keep up runs slow, rather than rushing to catch up.
+    this.due = Math.max(now, this.due + CHUNK / SAMPLE_RATE);
+    const { run } = this;
+    setTimeout(() => run === this.run && this.request(), (this.due - now) * 1000);
   }
 
   /** `samples` peak at 1; `setLevel` decides how many volts that is. */
@@ -107,6 +152,8 @@ export class PedalPlayer {
   async play() {
     if (this.playing || !this.guitar.length) return;
     this.playing = true;
+    this.idling = false;
+    this.onIdle(false);
     const run = ++this.run;
     await this.ctx.resume();
     if (run !== this.run) return;
@@ -115,6 +162,11 @@ export class PedalPlayer {
   }
 
   stop() {
+    this.silence();
+    this.idle();
+  }
+
+  private silence() {
     this.playing = false;
     this.run++;
     this.sources.forEach((s) => s.stop());
@@ -122,7 +174,7 @@ export class PedalPlayer {
   }
 
   dispose() {
-    this.stop();
+    this.silence();
     this.worker.terminate();
     void this.ctx.close();
   }
@@ -141,16 +193,18 @@ export class PedalPlayer {
 
   private request() {
     const input = new Float32Array(CHUNK);
+    if (this.idling) return this.send({ type: "render", id: this.run, input, probe: this.probe, idle: true });
     for (let i = 0; i < CHUNK; i++) {
       input[i] = this.guitar[this.at] * this.level;
       this.at = (this.at + 1) % this.guitar.length;
     }
     this.pending = { input, version: this.version, probe: this.probe };
-    this.send({ type: "render", id: this.run, input, probe: this.probe });
+    this.send({ type: "render", id: this.run, input, probe: this.probe, idle: false });
   }
 
   private receive(report: FromWorker) {
     if (report.id !== this.run) return;
+    if (this.idling) return this.idled(report);
     const now = this.ctx.currentTime;
     // First chunk, or the circuit fell behind: start again a little ahead of now.
     if (this.queuedUntil < now) this.queuedUntil = now + 0.1;

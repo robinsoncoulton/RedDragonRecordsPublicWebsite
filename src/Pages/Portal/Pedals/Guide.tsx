@@ -82,7 +82,7 @@ const Slider = styled.div<ThemedElementProps>`
 /** How far to swipe for each step, in px. */
 const SWIPE = 40;
 
-export const Guide: React.FC<{ steps: Step[]; at: number; onStep: (at: number) => void; onClose: () => void }> = ({ steps, at, onStep, onClose }) => {
+export const Guide: React.FC<{ steps: Step[]; at: number; onStep: (at: number) => void; onClose: () => void; /** Starts again from an empty board, with only the schematic to go by. */ onBuild?: () => void }> = ({ steps, at, onStep, onClose, onBuild }) => {
   const { theme } = useTheme();
   const step = steps[at];
   const last = at === steps.length - 1;
@@ -155,6 +155,7 @@ export const Guide: React.FC<{ steps: Step[]; at: number; onStep: (at: number) =
         <ActionButton theme={theme} type="button" disabled={at === 0} onClick={() => onStep(at - 1)}>Back</ActionButton>
         <ActionButton theme={theme} type="button" $solid onClick={() => (last ? onClose() : onStep(at + 1))}>{last ? "Done" : "Next"}</ActionButton>
         {!last && <ActionButton theme={theme} type="button" onClick={onClose}>Close guide</ActionButton>}
+        {onBuild && <ActionButton theme={theme} type="button" title="Start with an empty board and the parts, and wire it up from the schematic" onClick={onBuild}>Build it yourself</ActionButton>}
       </nav>
       <Slider theme={theme}>
         <input type="range" aria-label="Jump to step" aria-valuetext={`Step ${at + 1}: ${step.title}`} min={0} max={steps.length - 1} value={at} onChange={(e) => jump(Number(e.target.value))} />

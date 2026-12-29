@@ -6,6 +6,7 @@ import { arrange, drawnAt } from "./arrange";
 import { Point, drawSchematic } from "./layout";
 import { COLUMNS, MOST, ROW_Y, boardOf, buildNetlist, columnsOf, footprint, isFree, parseHole, placeOf, stripOf, swapModel } from "./netlist";
 import { Circuit, KINDS, Kind, MODELS, Part, formatValue, isJack, nextId, parseValue, pinOrder } from "./parts";
+import { compile } from "./sketch";
 
 export type Step = PedalAnswer["steps"][number];
 export interface Plan {
@@ -17,7 +18,7 @@ export interface Plan {
 
 /** Board columns to one unit of the schematic, roughly. */
 const SCALE = 0.4;
-const ADDABLE: Kind[] = ["R", "C", "L", "POT", "D", "Q", "J", "M", "U", "PT", "OPTO", "SW", "SEND", "RET"];
+const ADDABLE: Kind[] = ["R", "C", "L", "POT", "D", "Q", "J", "M", "U", "PT", "ARD", "OPTO", "SW", "SEND", "RET"];
 const HOLES = Object.keys(ROW_Y).flatMap((row) => Array.from({ length: MOST }, (_, i) => `${row}${i + 1}`));
 const apart = (a: string, b: string) => {
   const [[ax, ay], [bx, by]] = [placeOf(a), placeOf(b)];
@@ -211,6 +212,7 @@ export function planSteps(circuit: Circuit, steps: Step[], ms = 4000): Plan {
       const model = step.model === null || !MODELS[kind] ? KINDS[kind].model : modelNamed(kind, step.model) ?? fail(`the simulator's library has no ${KINDS[kind].label.toLowerCase()} called “${step.model}”`);
       const fresh = !part && /^[A-Z]{1,4}\d{1,3}$/.test(id) ? id : nextId(parts, kind);
       names[step.part] = fresh;
+      if (kind === "ARD" && step.code) compile(step.code);
       return place({
         id: fresh,
         kind,
@@ -218,6 +220,7 @@ export function planSteps(circuit: Circuit, steps: Step[], ms = 4000): Plan {
         ...(model && { model }),
         ...((kind === "POT" || kind === "SW") && { pos: kind === "SW" ? 0 : (step.knob ?? 50) / 100 }),
         ...(step.name && { name: step.name.slice(0, 30) }),
+        ...(kind === "ARD" && step.code && { code: step.code }),
       }, joins);
     }
     if (!part || part.kind === "WIRE") return fail(`there's no ${step.part}`);
@@ -234,6 +237,11 @@ export function planSteps(circuit: Circuit, steps: Step[], ms = 4000): Plan {
       if (step.knob !== null && ["POT", "SW"].includes(part.kind)) {
         const pos = part.kind === "SW" ? Number(step.knob >= 50) : Math.min(100, Math.max(0, step.knob)) / 100;
         parts = parts.map((p) => (p.id === id ? { ...p, pos } : p));
+      }
+      if (step.code && part.kind === "ARD") {
+        const { code } = step;
+        compile(code);
+        parts = parts.map((p) => (p.id === id ? { ...p, code } : p));
       }
       return parts === before && fail(`it didn't say what to change about ${id}`);
     }
@@ -281,6 +289,7 @@ export function titleOf(step: Step, boards: Part[][], i: number): string {
       step.value !== null && (part?.value !== undefined ? formatValue(part.value, KINDS[part.kind].unit) : step.value),
       step.model,
       step.knob !== null && (part?.kind === "SW" ? "its other side" : `${step.knob}%`),
+      step.code && "a new sketch",
     ].filter(Boolean);
     return `${step.part} to ${to.join(", ")}`;
   }

@@ -3,7 +3,7 @@
 // It's a reading of the wiring, not a published list, so an unusual circuit can come out with a plain name.
 
 import type { Readings } from "./engine";
-import { CHIPS, isDual } from "./library";
+import { CHIPS, isDual, pathsOf } from "./library";
 import { isChip } from "./parts";
 import { NetPart, Netlist, plusRails } from "./netlist";
 
@@ -16,7 +16,7 @@ export interface Section {
 /** One thing that amplifies: a transistor, a chip, or half of a dual op-amp. */
 interface Unit {
   part: NetPart;
-  type: "transistor" | "opamp" | "ota" | "bbd" | "clock";
+  type: "transistor" | "opamp" | "ota" | "bbd" | "clock" | "compander" | "switch" | "nano" | "digipot";
   ins: number[];
   outs: number[];
   /** An op-amp's inputs. */
@@ -52,6 +52,10 @@ const ABOUT = {
   "Variable gain": "Its gain is turned up and down by another part of the pedal.",
   "Delay line": "Holds the signal back, by anything from a few thousandths of a second to half a second.",
   "Clock": "Ticks for the delay line. Faster ticks make a shorter delay.",
+  "Compander": "Squeezes loud and soft closer together before a noisy stage, or pulls them apart again after it.",
+  "Arduino": "Runs the sketch, which reads some pins and works others.",
+  "Digital pot": "A knob the Arduino turns.",
+  "Switching": "Changes how the rest is joined, worked by voltages.",
   "Level detector": "Follows how hard you play.",
   "Sweep control": "Carries the movement to the parts that make the effect.",
   "Tone network": "Shapes treble and bass.",
@@ -79,12 +83,18 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
       else add("transistor", [n[1]], [n[0], n[2]].filter((x) => !isPower(x)));
     } else if (isChip(part.kind)) {
       const chip = CHIPS[part.model ?? ""];
-      if (chip?.line) add("bbd", [n[chip.line.input]], chip.line.outs.map((o) => n[o]));
+      if (chip?.lines) chip.lines.filter((l) => at(n[l.input]).length > 1).forEach((l) => add("bbd", [n[l.input]], l.outs.map((o) => n[o]).filter((o) => !isPower(o))));
       else if (chip?.type === "echo") {
         add("bbd", [n[14]], [n[11]]);
         [[14, 15], [13, 12]].filter(([out]) => at(n[out]).some((p) => p !== part)).forEach(([out, minus]) => add("opamp", n[minus] === n[out] ? [] : [n[minus]], [n[out]], n[1], n[minus]));
       }
+      else if (chip?.type === "digipot") add("digipot", [n[4], n[6]].filter((i) => !isPower(i)), [n[5]]);
       else if (chip?.type === "clock") add("clock", [n[6]], [n[1], n[3]]);
+      else if (chip && chip.type !== "ota") {
+        const type = chip.type === "switch" || chip.type === "compander" || chip.type === "nano" ? chip.type : "clock";
+        // shortcut: a switch counts as going from X and Y to its common, so one used the other way round may be put in an odd place.
+        pathsOf(chip).filter(([, outs]) => outs.some((o) => at(n[o]).length > 1)).forEach(([ins, outs]) => add(type, ins.map((i) => n[i]).filter((i) => !isPower(i)), outs.map((o) => n[o])));
+      }
       else if (chip) add("ota", [n[1], n[2], n[4]], chip.follower ? [n[0], n[5]] : [n[5]], n[2], n[1]);
       else (isDual(part.model) ? [[0, 1, 2], [6, 5, 4]] : [[5, 1, 2]]).filter(([out]) => at(n[out]).length > 1).forEach(([out, minus, pos]) => add("opamp", n[minus] === n[out] ? [n[pos]] : [n[minus], n[pos]], [n[out]], n[pos], n[minus]));
     }
@@ -162,7 +172,9 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
   const flips = (u: Unit) => u.type === "opamp" && parts.some((p) => (p.kind === "R" || p.kind === "POT") && ends(p).includes(u.plus) && ends(p).includes(u.outs[0]));
   const ramps = (u: Unit) => u.type === "opamp" && u.minus !== u.outs[0] && clumps.some((c) => c.nets.has(u.minus) && c.nets.has(u.outs[0])) && !clumps.some((c) => c.nets.has(u.minus) && c.nets.has(u.outs[0]) && c.parts.some((p) => p.kind === "R" || p.kind === "POT"));
   units.forEach((a, i) => units.slice(i + 1).forEach((b) => {
-    if (a.type === "transistor" && b.type === "transistor") {
+    const same = a.type === b.type;
+    if (same && ((a.type === "clock" && (a.part === b.part || drives(a, b) || drives(b, a))) || (["bbd", "switch"].includes(a.type) && a.part === b.part))) merge(a, b);
+    else if (a.type === "transistor" && b.type === "transistor") {
       const direct = a.outs.some((n) => b.ins.includes(n)) || b.outs.some((n) => a.ins.includes(n));
       const shared = a.outs.some((n) => b.outs.includes(n));
       if (direct || shared || (drives(a, b) && drives(b, a))) merge(a, b);
@@ -217,6 +229,10 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
     d.kind = (() => {
       if (d.units.some((o) => o.type === "bbd")) return "Delay line";
       if (d.units.some((o) => o.type === "clock")) return "Clock";
+      if (u.type === "compander") return "Compander";
+      if (u.type === "switch") return "Switching";
+      if (u.type === "nano") return "Arduino";
+      if (u.type === "digipot") return "Digital pot";
       if (mine.some((c) => has(c, "L"))) return "Wah filter";
       if (d.units.some(flips)) return amp.some(ramps) || amp.some((o) => mine.some((c) => c.nets.has(o.minus) && has(c, "C"))) ? "Oscillator" : "Trigger";
       if (u.type === "ota") return mine.some((c) => has(c, "C") && !c.parts.some((p) => p.nets.some(still) && p.kind === "C") && u.outs.some((n) => c.nets.has(n))) && loop(u.minus, u).length ? "Phase shifter" : "Variable gain";

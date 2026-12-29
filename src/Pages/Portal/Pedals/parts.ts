@@ -1,8 +1,8 @@
 // The parts bin: every kind of component you can put on the breadboard. library.ts has the individual models.
 
-import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, isDual, isP } from "./library";
+import { BJTS, CHIPS, Chip, DIODES, JFETS, MOSFETS, NANO, OPAMPS, isDual, isP } from "./library";
 
-export type Kind = "R" | "C" | "L" | "POT" | "D" | "Q" | "J" | "M" | "U" | "PT" | "OPTO" | "SW" | "WIRE" | "IN" | "OUT" | "SEND" | "RET" | "BAT";
+export type Kind = "R" | "C" | "L" | "POT" | "D" | "Q" | "J" | "M" | "U" | "PT" | "ARD" | "OPTO" | "SW" | "WIRE" | "IN" | "OUT" | "SEND" | "RET" | "BAT";
 
 /** Another pedal in the chain: one of the examples or your saved ones. */
 export interface Plugged {
@@ -30,10 +30,14 @@ export interface Part {
   pos?: number;
   /** What a knob or switch does, e.g. "Sustain". */
   name?: string;
+  /** Arduinos only: the sketch it runs. */
+  code?: string;
   /** Jacks only. IN: pedals before this one. OUT: pedals after it. SEND: pedals between it and its return. */
   pedals?: Plugged[];
   /** Only if the schematic was arranged by hand. */
   drawn?: Drawn;
+  /** Knobs, switches and LEDs only: where its middle is on the outside of the pedal, as a share of the width and pixels down. */
+  face?: [number, number];
   /** Breadboard hole of each lead, in physical order (see `pinOrder`). */
   at: string[];
 }
@@ -66,7 +70,8 @@ export const KINDS: Record<Kind, KindInfo> = {
   J: { label: "JFET", about: "The voltage on its gate controls the current through it. Barely loads the guitar, and distorts softly.", pins: ["drain", "gate", "source"], model: "2N5457", shape: "row" },
   M: { label: "MOSFET", about: "Off until its gate is a few volts above its source. Barely loads the guitar; used in boosters and for switching.", pins: ["drain", "gate", "source"], model: "BS170", shape: "row" },
   U: { label: "Chip", about: "Most are op-amps, which amplify the difference between their two inputs; the resistors around them set the gain. There are also delay chips, their clocks, and amplifiers whose strength you can vary (OTAs).", pins: ["1", "2", "3", "4", "5", "6", "7", "8"], model: "TL072", shape: "dip" },
-  PT: { label: "Echo chip", about: "Records the sound into its memory and plays it back up to about half a second later. Most small delay pedals are built around one.", pins: Array.from({ length: 16 }, (_, i) => `${i + 1}`), model: "PT2399", shape: "dip" },
+  PT: { label: "16-pin chip", about: "The bigger chips: the PT2399 echo most small delay pedals are built around, a delay from the 1970s, a compressor and expander, switches worked by voltages, and clock logic.", pins: Array.from({ length: 16 }, (_, i) => `${i + 1}`), model: "PT2399", shape: "dip" },
+  ARD: { label: "Arduino", about: "Runs a sketch: a program you write under the board. Give it 9 V on VIN and ground on GND.", pins: Array.from({ length: 30 }, (_, i) => `${i + 1}`), model: NANO, shape: "dip" },
   OPTO: { label: "Optocoupler (LED + LDR)", about: "An LED facing a light-sensitive resistor. Brighter light means less resistance, which makes a smooth tremolo.", pins: ["anode", "cathode", "LDR a", "LDR b"], shape: "row" },
   SW: { label: "Switch", about: "Joins the middle pin to one side or the other.", pins: ["1", "common", "3"], shape: "row" },
   IN: { label: "Guitar in", about: "Your guitar. Its value is the pickup's own resistance.", pins: ["tip", "sleeve"], unit: "Ω", value: 7e3, shape: "leads" },
@@ -86,22 +91,23 @@ export const MODELS: Partial<Record<Kind, string[]>> = {
   Q: Object.keys(BJTS),
   J: Object.keys(JFETS),
   M: Object.keys(MOSFETS),
-  U: [...Object.keys(OPAMPS), ...Object.keys(CHIPS).filter((m) => CHIPS[m].type !== "echo")],
-  PT: Object.keys(CHIPS).filter((m) => CHIPS[m].type === "echo"),
+  U: [...Object.keys(OPAMPS), ...Object.keys(CHIPS).filter((m) => CHIPS[m].pins.length === 8)],
+  PT: Object.keys(CHIPS).filter((m) => CHIPS[m].pins.length === 16),
+  ARD: [NANO],
   POT: TAPERS,
 };
 
-const LISTS: Partial<Record<Kind, Record<string, { about: string }>>> = { D: DIODES, Q: BJTS, J: JFETS, M: MOSFETS, U: { ...OPAMPS, ...CHIPS }, PT: CHIPS };
+const LISTS: Partial<Record<Kind, Record<string, { about: string }>>> = { D: DIODES, Q: BJTS, J: JFETS, M: MOSFETS, U: { ...OPAMPS, ...CHIPS }, PT: CHIPS, ARD: CHIPS };
 /** What this exact model is like, if it has one. */
 export const aboutModel = ({ kind, model }: Pick<Part, "kind" | "model">): string | undefined => LISTS[kind]?.[model ?? ""]?.about;
 
+const GROUPS: Record<Chip["type"], string> = { ota: "Variable amplifier (OTA)", bbd: "Delay chip and clock", clock: "Delay chip and clock", comparator: "Delay chip and clock", divider: "Delay chip and clock", inverter: "Delay chip and clock", echo: "Digital echo", compander: "Compressor and expander", switch: "Switches", digipot: "Turned by an Arduino", nano: "Arduino" };
 /** Heading for a model in the list you choose from. */
 export function groupOf(kind: Kind, model: string): string {
   if (kind === "D") return /germanium|Schottky|LED|Zener/i.exec(model)?.[0].replace("germanium", "Germanium") ?? "Silicon";
   if (kind === "Q") return `${BJTS[model].pnp ? "PNP" : "NPN"}, ${/germanium/.test(model) ? "germanium" : BJTS[model].darlington ? "Darlington" : "silicon"}`;
   if (kind === "J" || kind === "M") return isP(model) ? "P-channel" : "N-channel";
-  if (kind === "U" && CHIPS[model]) return CHIPS[model].type === "ota" ? "Variable amplifier (OTA)" : "Delay chip and clock";
-  if (kind === "PT") return "Digital echo";
+  if (CHIPS[model]) return GROUPS[CHIPS[model].type];
   if (kind === "U") return OPAMPS[model].dual ? "Two op-amps (dual)" : "One op-amp (single)";
   return "";
 }
@@ -139,6 +145,7 @@ export function pinInfo(part: Pick<Part, "kind" | "model">): { name: string; abo
     case "BAT":
       return named("The supply rail.", "Ground.");
     case "PT":
+    case "ARD":
     case "U": {
       if (CHIPS[model]) return CHIPS[model].pins.map(([name, about]) => ({ name, about }));
       const minus = "Where feedback from the output comes back to set the gain.";

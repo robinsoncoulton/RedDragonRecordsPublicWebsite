@@ -5,8 +5,11 @@ import { GHOST, Hover, Progress, fitted, scrollTo } from "./Board";
 import { Heat, shade } from "./heat";
 import { Netlist, plusRails, stripOf } from "./netlist";
 import { BJTS, JFETS, OPAMPS, isP } from "./library";
-import { KINDS, Kind, Part, formatValue, isJack, isChip } from "./parts";
+import { KINDS, Kind, Part, formatValue, isJack, isChip, pinInfo } from "./parts";
 import { Drawing, Grip, Layout, Symbol, drawSchematic, layoutOf, moved } from "./layout";
+
+/** For a part with some legs still to join. */
+const PARTLY = { dark: "#86efac", light: "#3fae6a" };
 
 /** On each tspan: the site sets a font size on every element, so it isn't inherited. */
 const TEXT = { fontSize: 1.05 };
@@ -74,7 +77,7 @@ const Shape: React.FC<{ s: Symbol; ink: string }> = ({ s, ink }) => {
           <g transform={s.flipX ? "scale(-1 1)" : undefined} fill={ink} stroke="none">
             {Array.from({ length: half * 2 }, (_, i) => i + 1).map((pin) => {
               const left = (pin <= half) !== s.flipX;
-              return <text key={pin} x={left ? -2.7 : 2.7} y={(pin <= half ? pin * 2 - 1 - half : half * 3 + 1 - pin * 2) + 0.35} textAnchor={left ? "start" : "end"} style={{ fontSize: 0.95 }}>{pin}</text>;
+              return <text key={pin} x={left ? -2.7 : 2.7} y={(pin <= half ? pin * 2 - 1 - half : half * 3 + 1 - pin * 2) + 0.35} textAnchor={left ? "start" : "end"} style={{ fontSize: 0.95 }}>{s.part.kind === "ARD" ? pinInfo(s.part)[pin - 1].name.replace(/ \(.*/, "") : pin}</text>;
             })}
           </g>
         </>
@@ -143,6 +146,10 @@ export const Schematic: React.FC<{
   progress: Progress | null;
   /** The parts of the section being pointed at; the rest step back. */
   only: Set<string> | null;
+  /** Connections to show as done. */
+  made?: Set<number>;
+  /** Parts to show as joined up, and whether every leg is. */
+  placed?: Map<string, boolean>;
   zoom: number;
   /** Changes to where things are drawn that aren't saved yet. */
   layout: Layout | undefined;
@@ -151,7 +158,7 @@ export const Schematic: React.FC<{
   /** Shift-clicking a part, or drawing a box round some. `add`: along with those picked already. */
   onPick: (ids: string[], add: boolean) => void;
   onHover: (hover: Hover, at: { x: number; y: number }) => void;
-}> = ({ name, netlist, selected, hover, heat, progress, only, zoom, layout, onArrange, onSelect, onPick, onHover }) => {
+}> = ({ name, netlist, selected, hover, heat, progress, only, made, placed, zoom, layout, onArrange, onSelect, onPick, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const [drag, setDrag] = React.useState<Drag | null>(null);
@@ -164,7 +171,7 @@ export const Schematic: React.FC<{
   const quiet = heat ? colors.textMuted : colors.text;
   const battery = netlist.parts.find((p) => p.kind === "BAT");
   const plus = plusRails(netlist);
-  const colour = (net: number) => (net === wiring || (hover && "net" in hover && hover.net === net) ? colors.primary : heat?.nets ? shade(heat.nets[net] ?? 0) : quiet);
+  const colour = (net: number) => (net === wiring || (hover && "net" in hover && hover.net === net) ? colors.primary : heat?.nets ? shade(heat.nets[net] ?? 0) : made?.has(net) ? colors.success : quiet);
   const seen = (id: string) => ((!progress || progress.placed.has(id)) && (!only || only.has(id)) ? 1 : GHOST);
   /** A shared line appears once it joins two parts that are on the board. */
   const joined = (net: number) => (netlist.parts.filter((p) => seen(p.id) === 1 && p.nets.includes(net)).length > (progress || only ? 1 : 0) ? 1 : GHOST);
@@ -286,7 +293,9 @@ export const Schematic: React.FC<{
       {drawing.symbols.map((s) => {
         const lit = s.part.id === selected || s.part.id === current?.id || (hover && "part" in hover && hover.part === s.part.id);
         const level = heat?.parts?.[s.part.id];
-        const ink = lit ? colors.primary : level !== undefined ? shade(level) : quiet;
+        // Before being selected, which has its own box: a part just put down is both.
+        const good = placed?.get(s.part.id);
+        const ink = good ? colors.success : good === false ? PARTLY[theme] : lit ? colors.primary : level !== undefined ? shade(level) : quiet;
         const spot = labelSpot(s);
         const { part } = s;
         const detail = part.name || (part.model && KINDS[part.kind].unit === undefined ? part.model.replace(/ \(.*/, "") : isJack(part.kind) || !part.value ? "" : formatValue(part.value, KINDS[part.kind].unit));
@@ -312,7 +321,7 @@ export const Schematic: React.FC<{
             <g transform={turn}>
               <Shape s={s} ink={ink} />
             </g>
-            <text textAnchor={spot.anchor} fill={lit && part.id !== selected ? colors.primary : colors.text} stroke="none">
+            <text textAnchor={spot.anchor} fill={good ? colors.success : good === undefined && lit && part.id !== selected ? colors.primary : colors.text} stroke="none">
               <tspan x={spot.x} y={spot.y} style={TEXT}>{part.kind === "IN" ? "Guitar" : part.kind === "OUT" ? "Out" : part.id + s.unit}{lying && detail ? ` ${detail}` : ""}</tspan>
               {!lying && detail ? <tspan x={spot.x} dy={1.3} style={TEXT}>{detail}</tspan> : null}
             </text>

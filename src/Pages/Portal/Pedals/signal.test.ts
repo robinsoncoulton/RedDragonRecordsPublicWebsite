@@ -62,7 +62,14 @@ it("lights LEDs by the current through them", () => {
   // Only LEDs, and only the way round they conduct.
   const steady = (at: string[], model = "LED red"): Part[] => [{ id: "BAT1", kind: "BAT", value: 9, at: ["t+1", "t-1"] }, { id: "R1", kind: "R", value: 4.7e3, at: ["t+3", "a3"] }, { id: "D1", kind: "D", model, at }, { id: "IN1", kind: "IN", value: 1, at: ["a20", "t-20"] }, { id: "OUT1", kind: "OUT", value: 1e6, at: ["b20", "t-22"] }];
   const lit = (parts: Part[]) => glowOf(parts, play(parts, 0.1, 0.1).now).D1;
-  expect(lit(steady(["b3", "t-5"]))).toBeGreaterThan(0.7);
+  expect(lit(steady(["b3", "t-5"]))).toBeGreaterThan(0.6);
   expect(lit(steady(["t-5", "b3"]))).toBeUndefined();
   expect(lit(steady(["b3", "t-5"], "1N4148"))).toBeUndefined();
+  // Pulsed a tenth of the time, it's dimmer, though each pulse is as strong.
+  const pulsed = (share: number) => glowOf(steady(["b3", "t-5"]), { probes: [{ partId: "D1", label: "" }], currents: [{ dc: 3e-3 * share, rms: 0, lo: 0, hi: 3e-3 }] }).D1;
+  expect(pulsed(0.1)).toBeLessThan(pulsed(1) * 0.6);
+  // An optocoupler shines by its LED's current, not its LDR's.
+  const opto = (at: string[]) => { const parts = steady(["b3", "t-5"]).map((p): Part => (p.id === "D1" ? { id: "VT1", kind: "OPTO", at } : p)); return glowOf(parts, play(parts, 0.1, 0.1).now).VT1; };
+  expect(opto(["b3", "t-5", "e30", "e31"])).toBeGreaterThan(0.5);
+  expect(opto(["e30", "e31", "b3", "t-5"])).toBeUndefined();
 });

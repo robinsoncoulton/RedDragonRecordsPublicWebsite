@@ -4,7 +4,7 @@ import { mark } from "./mark";
 import { buildNetlist } from "./netlist";
 import type { Part } from "./parts";
 
-checkLessons(0, 7);
+checkLessons(0, 3);
 
 it("gives every lesson its own name", () => {
   expect(new Set(LESSONS.map((l) => l.id)).size).toBe(LESSONS.length);

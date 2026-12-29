@@ -194,7 +194,7 @@ export const Sections: React.FC<{ sections: Section[]; shown: Section | undefine
       <h2>Sections</h2>
       <div style={{ display: "flex", flexWrap: "wrap", gap: designTokens.spacing.xs }} onPointerLeave={() => onPoint(null)}>
         {sections.map(({ name }) => (
-          <Quiet key={name} theme={theme} type="button" aria-pressed={pinned === name} onPointerEnter={() => onPoint(name)} onFocus={() => onPoint(name)} onBlur={() => onPoint(null)} onClick={() => onPin(pinned === name ? null : name)}>
+          <Quiet key={name} theme={theme} style={{ whiteSpace: "normal", textAlign: "left" }} type="button" aria-pressed={pinned === name} onPointerEnter={() => onPoint(name)} onFocus={() => onPoint(name)} onBlur={() => onPoint(null)} onClick={() => onPin(pinned === name ? null : name)}>
             {name}
           </Quiet>
         ))}
@@ -315,7 +315,7 @@ export const Inspector: React.FC<{
               )}
             </>
           )}
-          {["Q", "J", "M", "U", "PT"].includes(part.kind) && (
+          {["Q", "J", "M", "U", "PT", "ARD"].includes(part.kind) && (
             <Meta theme={theme}>
               {SHEETS[part.model!] ? (
                 <>Pin order checked against <a href={SHEETS[part.model!]} target="_blank" rel="noreferrer">this datasheet</a>. Other makers' can differ.</>

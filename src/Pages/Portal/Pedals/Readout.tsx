@@ -5,6 +5,7 @@ import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
 import type { Hover } from "./Board";
+import { Motion, SLOWED, motionAt } from "./heat";
 import { Probe, Reading, Readings, Sim } from "./engine";
 import { NetPart, Netlist, plusRails } from "./netlist";
 import { pinName } from "./check";
@@ -17,12 +18,14 @@ export interface Measured extends Readings {
   /** Resistance from each net to ground, at rest. */
   ohms: number[];
   live: boolean;
+  /** Only while something plays, and only for those who don't mind movement. */
+  motion?: Motion;
 }
 
 /** Latest averages, with the bounds stretched over all the reports so they hold still long enough to read. */
 export function overLast(readings: Readings[]): Readings {
   const last = readings[readings.length - 1];
-  const stretch = (key: keyof Readings) =>
+  const stretch = (key: "nets" | "currents" | "across") =>
     last[key].map((r, i) => {
       const seen = readings.map((x) => x[key][i]).filter(Boolean);
       return { ...r, lo: Math.min(...seen.map((x) => x.lo)), hi: Math.max(...seen.map((x) => x.hi)) };
@@ -39,13 +42,25 @@ export const useResting = (netlist: Netlist): Measured =>
 
 /** At rest until something is playing, then measured by the worker over about the last second. */
 export function useReadings(rest: Measured, reports: FromWorker[]): Measured {
+  /** What's being shown in slow motion, and since when. */
+  const film = React.useRef<{ of: NonNullable<Readings["film"]>; from: number } | null>(null);
+  const still = React.useMemo(() => window.matchMedia("(prefers-reduced-motion: reduce)").matches, []);
   // For a moment after an edit the worker still reports the old circuit, whose nets may be numbered differently.
   return React.useMemo(() => {
     const fits = reports
       .map((r) => r.readings)
       .filter((r) => r.nets.length === rest.nets.length && r.currents.length === rest.currents.length && r.across.length === rest.across.length);
-    return fits.length ? { ...rest, ...overLast(fits), live: true } : rest;
-  }, [rest, reports]);
+    if (!fits.length) {
+      film.current = null;
+      return rest;
+    }
+    const held = { ...rest, ...overLast(fits), live: true };
+    const next = fits[fits.length - 1].film;
+    if (still || !next) return held;
+    const now = performance.now() / 1000;
+    if (!film.current || film.current.of.nets.length !== next.nets.length || film.current.of.currents.length !== next.currents.length || now - film.current.from > next.seconds * SLOWED) film.current = { of: next, from: now };
+    return { ...held, motion: motionAt(film.current.of, (now - film.current.from) / (next.seconds * SLOWED), fits) };
+  }, [rest, reports, still]);
 }
 
 type Row = [string, string];

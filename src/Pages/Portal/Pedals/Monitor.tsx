@@ -117,7 +117,7 @@ const measure = (trace: Float32Array): Level => {
 };
 
 /** Scope, clipping curve and spectrum: whatever is playing, drawn as it's heard. */
-const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolean; netlist: Netlist; selected: string | null }> = ({ view, player, playing, netlist, selected }) => {
+const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolean; idling: boolean; netlist: Netlist; selected: string | null }> = ({ view, player, playing, idling, netlist, selected }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const canvas = React.useRef<HTMLCanvasElement>(null);
@@ -130,6 +130,7 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
   const [levels, setLevels] = React.useState<Level[]>([]);
   const [probe, setProbe] = React.useState<{ part: string; pin: number }>({ part: "", pin: 0 });
 
+  const running = playing || idling;
   const parts = netlist.parts;
   const part = parts.find((p) => p.id === probe.part);
   const net = part?.nets[probe.pin] ?? -1;
@@ -243,7 +244,7 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
   };
 
   React.useEffect(() => {
-    if (!player || !playing || frozen) return;
+    if (!player || !running || frozen) return;
     let tick = 0;
     player.onTraces = (traces) => {
       traces.forEach((trace, i) => {
@@ -257,7 +258,7 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
     return () => {
       player.onTraces = () => {};
     };
-  }, [player, playing, frozen]);
+  }, [player, running, frozen]);
   React.useEffect(() => draw.current());
   React.useEffect(() => {
     const redraw = () => draw.current();
@@ -276,7 +277,7 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
             <input type="checkbox" checked={shown[i]} onChange={(e) => setShown(shown.map((s, k) => (k === i ? e.target.checked : s)))} />
             <i style={{ background: COLOURS[theme][i] }} />
             {NAMES[i]}
-            {view === VIEWS[0] && playing && levels[i] && (i < 2 || net >= 0) && (
+            {view === VIEWS[0] && running && levels[i] && (i < 2 || net >= 0) && (
               <span>
                 {formatValue(levels[i].swing, "V")} top to bottom, {formatValue(scales.current[i] || 1, "V")} a square{i === 2 && `, sitting at ${formatValue(Math.abs(levels[i].dc) < 1e-4 ? 0 : levels[i].dc, "V")}`}
               </span>
@@ -320,7 +321,9 @@ const Live: React.FC<{ view: string; player: PedalPlayer | null; playing: boolea
         )}
         {view !== "Spectrum" && <Quiet theme={theme} type="button" aria-pressed={frozen} onClick={() => setFrozen(!frozen)}>Freeze</Quiet>}
         <p>
-          {!playing
+          {idling && view === VIEWS[0]
+            ? "Running with no guitar. Click a part to see it on the probe, or press Play to add the guitar."
+            : !playing
             ? "Press Play to see the signal. A test tone, in the guitar menu, gives the clearest picture."
             : view === VIEWS[0]
             ? "Click a part on the board to move the probe to it."
@@ -534,7 +537,7 @@ const Response: React.FC<{ name: string; netlist: Netlist; level: number; moves:
   );
 };
 
-export const Monitor: React.FC<{ player: PedalPlayer | null; playing: boolean; name: string; netlist: Netlist; selected: string | null; level: number; moves: boolean; amps: number | null }> = ({ player, playing, name, netlist, selected, level, moves, amps }) => {
+export const Monitor: React.FC<{ player: PedalPlayer | null; playing: boolean; idling: boolean; name: string; netlist: Netlist; selected: string | null; level: number; moves: boolean; amps: number | null }> = ({ player, playing, idling, name, netlist, selected, level, moves, amps }) => {
   const { theme } = useTheme();
   const [view, setView] = React.useState(VIEWS[0]);
   return (
@@ -543,7 +546,7 @@ export const Monitor: React.FC<{ player: PedalPlayer | null; playing: boolean; n
         <h2>Monitor</h2>
         <Selector theme={theme} options={VIEWS} selectedOption={view} onSelect={setView} />
       </header>
-      {view === VIEWS[3] ? <Response name={name} netlist={netlist} level={level} moves={moves} amps={amps} /> : <Live view={view} player={player} playing={playing} netlist={netlist} selected={selected} />}
+      {view === VIEWS[3] ? <Response name={name} netlist={netlist} level={level} moves={moves} amps={amps} /> : <Live view={view} player={player} playing={playing} idling={idling} netlist={netlist} selected={selected} />}
     </Box>
   );
 };

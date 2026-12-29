@@ -73,9 +73,15 @@ export class Buckets {
   }
 }
 
-/** How a bucket squashes loud signals: the MN3207's data sheet gives 2.5% distortion at 0.36 V rms on 5 V, and more room on more. */
-export const squash = (volts: number, supply: number) => {
-  const middle = 0.56 * supply;
-  const room = Math.max(0.01, 0.19 * supply);
+/** Clock pulses a second from a comparator that empties `farads` each time `amps` have filled it to `top` volts. */
+// shortcut: 0.3 µs a turn for the comparator and the emptying, and no stray capacitance, so the very shortest delays are approximate.
+export const rampRate = (farads: number, amps: number, top: number) => (farads > 0 && amps > 1e-9 ? 1 / ((farads * Math.max(0.1, top - EMPTY)) / amps + 0.3e-6) : 0);
+/** What the diode and the comparator's output leave on the capacitor, volts. */
+export const EMPTY = 0.7;
+
+/** How a bucket squashes loud signals. `middle` and `room`: see `Line` in library.ts. */
+export const squash = (volts: number, supply: number, line: { middle: number; room: number }) => {
+  const middle = line.middle * supply;
+  const room = Math.max(0.01, line.room * supply);
   return middle + room * Math.tanh((volts - middle) / room);
 };

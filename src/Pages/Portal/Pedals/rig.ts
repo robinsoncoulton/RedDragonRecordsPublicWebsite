@@ -157,6 +157,11 @@ export class Rig {
     this.oversampler = previous?.oversampler.factor === oversample ? previous.oversampler : new Oversampler(oversample);
   }
 
+  /** Steps to each sample. */
+  get factor() {
+    return this.oversampler.factor;
+  }
+
   /** Sends what leaves a pedal's cables to the other ends. */
   private send(s: number) {
     const sim = this.sims[s];

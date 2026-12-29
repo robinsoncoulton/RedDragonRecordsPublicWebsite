@@ -5,8 +5,8 @@ import { formatValue, parseValue } from "./parts";
 type Values = Record<string, number>;
 export interface Sum {
   title: string;
-  /** Each value's unit ("×" for how many times bigger) and what it is. */
-  vars: Record<string, { unit: "Ω" | "F" | "Hz" | "V" | "A" | "×" | "dB" | "s"; about: string }>;
+  /** Each value's unit ("×" for how many times bigger, "#" for a plain count) and what it is. */
+  vars: Record<string, { unit: "Ω" | "F" | "Hz" | "V" | "A" | "×" | "#" | "dB" | "s"; about: string }>;
   /** For each value: how it follows from the others, in words and as a sum. */
   forms: Record<string, [string, (v: Values) => number]>;
 }
@@ -17,7 +17,7 @@ const RC: Sum["forms"] = {
   R: ["1 ÷ (2π × f × C)", ({ f, C }) => 1 / (2 * Math.PI * f * C)],
 };
 
-export type SumName = "divider" | "bias" | "cutoff" | "reactance" | "opamp" | "transistor" | "peak" | "ohm" | "decibels" | "pair" | "steep" | "peaked" | "square" | "triangle" | "sine" | "led" | "ota" | "clock" | "comb";
+export type SumName = "divider" | "bias" | "cutoff" | "reactance" | "opamp" | "transistor" | "peak" | "ohm" | "decibels" | "pair" | "steep" | "peaked" | "square" | "triangle" | "sine" | "led" | "ota" | "clock" | "comb" | "fade" | "steps" | "memory" | "inverting";
 export const SUMS: Record<SumName, Sum> = {
   divider: {
     title: "Voltage divider: how much signal is left",
@@ -76,6 +76,19 @@ export const SUMS: Record<SumName, Sum> = {
       gain: ["1 + feedback ÷ ground", ({ feedback, ground }) => 1 + feedback / ground],
       feedback: ["(gain − 1) × ground", ({ gain, ground }) => (gain - 1) * ground],
       ground: ["feedback ÷ (gain − 1)", ({ gain, feedback }) => feedback / (gain - 1)],
+    },
+  },
+  inverting: {
+    title: "Op-amp gain, signal into the − input",
+    vars: {
+      feedback: { unit: "Ω", about: "from output to − input" },
+      input: { unit: "Ω", about: "from the signal to − input" },
+      gain: { unit: "×", about: "times bigger, upside down" },
+    },
+    forms: {
+      gain: ["feedback ÷ input", ({ feedback, input }) => feedback / input],
+      feedback: ["gain × input", ({ gain, input }) => gain * input],
+      input: ["feedback ÷ gain", ({ gain, feedback }) => feedback / gain],
     },
   },
   transistor: {
@@ -255,6 +268,30 @@ export const SUMS: Record<SumName, Sum> = {
       C: ["delay ÷ (2250 × R)", ({ delay, R }) => delay / (2250 * R)],
     },
   },
+  steps: {
+    title: "What analogRead makes of a voltage",
+    vars: {
+      volts: { unit: "V", about: "on the pin" },
+      number: { unit: "#", about: "0 to 1023" },
+    },
+    forms: {
+      number: ["volts ÷ 5 × 1024", ({ volts }) => (volts / 5) * 1024],
+      volts: ["number ÷ 1024 × 5", ({ number }) => (number / 1024) * 5],
+    },
+  },
+  memory: {
+    title: "How long an echo fits in memory",
+    vars: {
+      bytes: { unit: "#", about: "one for each sample kept" },
+      rate: { unit: "Hz", about: "samples a second" },
+      delay: { unit: "s", about: "how late it comes out" },
+    },
+    forms: {
+      delay: ["bytes ÷ rate", ({ bytes, rate }) => bytes / rate],
+      bytes: ["delay × rate", ({ delay, rate }) => delay * rate],
+      rate: ["bytes ÷ delay", ({ bytes, delay }) => bytes / delay],
+    },
+  },
   comb: {
     title: "The first note a delay cancels",
     vars: {
@@ -266,21 +303,36 @@ export const SUMS: Record<SumName, Sum> = {
       delay: ["1 ÷ (2 × f)", ({ f }) => 1 / (2 * f)],
     },
   },
+  fade: {
+    title: "How long a capacitor takes to empty",
+    vars: {
+      R: { unit: "Ω", about: "what it empties through" },
+      C: { unit: "F", about: "the capacitor" },
+      time: { unit: "s", about: "until about a third is left" },
+    },
+    forms: {
+      time: ["R × C", ({ R, C }) => R * C],
+      R: ["time ÷ C", ({ time, C }) => time / C],
+      C: ["time ÷ R", ({ time, R }) => time / R],
+    },
+  },
 };
 
 /** A formula with this lesson's numbers in it. It works out whichever value is left out. */
 export interface Worked {
   sum: SumName;
   with: Values;
-  /** Which parts the numbers are. */
+  /** Which parts the numbers are, in words… */
   note: string;
+  /** …and by name, to point them out on the board: "R4 R5". */
+  parts?: Record<string, string>;
 }
 export const missing = ({ sum, with: given }: Worked) => Object.keys(SUMS[sum].vars).find((name) => !(name in given))!;
 
 const signed = (db: number) => `${db > 0 ? "+" : db < 0 ? "−" : ""}${Number(Math.abs(db).toFixed(1))} dB`;
 type Unit = Sum["vars"][string]["unit"];
 /** For the middle of a sum: "4.7 kΩ", "5.7". */
-export const show = (value: number, unit: Unit) => (unit === "×" ? String(Number(value.toPrecision(3))) : unit === "dB" ? signed(value) : formatValue(value, unit));
+export const show = (value: number, unit: Unit) => (unit === "×" ? String(Number(value.toPrecision(3))) : unit === "#" ? String(Math.round(value)) : unit === "dB" ? signed(value) : formatValue(value, unit));
 /** The answer on its own; a gain in decibels too, as that's how the lessons measure it. */
 export const answer = (value: number, unit: Unit) => (unit === "×" ? `${show(value, unit)} times (${signed(20 * Math.log10(value))})` : show(value, unit));
 
@@ -294,3 +346,39 @@ export function read(text: string, unit: Unit): number | null {
 /** The sum with its names swapped for numbers: "1 ÷ (2π × 100 kΩ × 3.3 nF)". */
 export const filled = (sum: Sum, name: string, values: Values) =>
   sum.forms[name][0].replace(/[A-Za-z]+\b/g, (word) => (word in sum.vars ? show(values[word], sum.vars[word].unit) : word));
+
+const JS: [RegExp, string][] = [
+  [/2π/g, "2 * Math.PI"],
+  [/√/g, "Math.sqrt"],
+  [/log10/g, "Math.log10"],
+  [/²/g, " ** 2"],
+  [/\^/g, "**"],
+  [/×/g, "*"],
+  [/÷/g, "/"],
+  [/−/g, "-"],
+];
+/** A number as you'd type it in code, in the steps of a thousand that parts are sold in: 2.2e3, 47e-9. */
+const literal = (value: number) => {
+  const step = value ? Math.floor(Math.log10(Math.abs(value)) / 3 + 1e-9) * 3 : 0;
+  return `${Number((value / 10 ** step).toPrecision(4))}${step ? `e${step}` : ""}`;
+};
+/** The same sum as a JavaScript function, called with the numbers in `values`. */
+export function asJavaScript({ sum: name, parts = {} }: Worked, wanted: string, values: Values): string {
+  const { title, vars, forms } = SUMS[name];
+  const given = Object.keys(vars).filter((v) => v !== wanted);
+  const find = `find${wanted[0].toUpperCase()}${wanted.slice(1)}`;
+  const formula = JS.reduce((text, [from, to]) => text.replace(from, to), forms[wanted][0]);
+  const lines = given.map((v) => [`  ${v}: ${literal(values[v])},`, `// ${show(values[v], vars[v].unit)}${parts[v] ? `: ${parts[v].replace(/ /g, ", ")}` : ""}`]);
+  const wide = Math.max(...lines.map(([code]) => code.length));
+  const result = forms[wanted][1](values);
+  return [
+    `// ${title}`,
+    `function ${find}({ ${given.join(", ")} }) {`,
+    `  return ${formula};`,
+    "}",
+    "",
+    `${find}({`,
+    ...lines.map(([code, note]) => `${code.padEnd(wide)} ${note}`),
+    `}); // ${literal(result)}, which is ${show(result, vars[wanted].unit)}`,
+  ].join("\n");
+}

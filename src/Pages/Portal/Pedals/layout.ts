@@ -4,7 +4,7 @@
 // Each send and return loop gets a row of its own below the main one, sharing the same columns.
 
 import { NetPart, Netlist, plusRails } from "./netlist";
-import { CHIPS, isDual, isP } from "./library";
+import { CHIPS, isDual, isP, pathsOf } from "./library";
 import type { Drawn } from "./parts";
 import { isChip } from "./parts";
 import { returnOf } from "./rig";
@@ -111,7 +111,11 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
   const parts = netlist.parts.map((part) => ({ part, nets: part.nets.map((n) => (n === bias && !isDivider(part, bias, supply) ? symbol : n)) }));
   /** Lower ones are drawn at the bottom. */
   const level = (net: number) => (net === 0 ? 0 : net === symbol ? 1 : net === supply ? 3 : 2);
-  const { order, lanes, columns } = arrange(parts, isPower, bias);
+  // An Arduino's unused pins get no wire, and there are too many of them to give each a column.
+  const joins: number[] = [];
+  netlist.parts.forEach((p) => p.nets.forEach((n) => (joins[n] = (joins[n] ?? 0) + 1)));
+  const idle = new Set(netlist.parts.filter((p) => p.kind === "ARD").flatMap((p) => p.nets.filter((n) => joins[n] === 1)));
+  const { order, lanes, columns } = arrange(parts, (n) => isPower(n) || idle.has(n), bias);
   const trunkX: Record<number, number> = {};
   parts.forEach(({ part, nets }) => nets.forEach((n, i) => {
     const x = drawnBy(part)?.lines[i];
@@ -123,7 +127,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
   order.filter(([net]) => trunkX[net] === undefined).forEach(([net, column], i) => (trunkX[net] = byHand ? edge + i * GAP : column * GAP));
   const gaps = Math.max(1, byHand ? Math.ceil(Math.max(...Object.values(trunkX)) / GAP) + 1 : columns + (bias > 0 ? 2 : 0));
   const middle = (nets: number[]) => {
-    const xs = nets.filter((n) => !isPower(n)).map((n) => trunkX[n]);
+    const xs = nets.filter((n) => !isPower(n) && !idle.has(n)).map((n) => trunkX[n]);
     return xs.length ? xs.reduce((a, b) => a + b, 0) / xs.length : 0;
   };
 
@@ -158,6 +162,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
         break;
       }
       case "PT":
+      case "ARD":
       case "U": {
         const chip = CHIPS[part.model ?? ""];
         if (chip) {
@@ -282,7 +287,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
       if (beside !== null && gap !== beside) continue;
       const x = gap * GAP + GAP / 2;
       const reach = d.pins.reduce((sum, p) => sum + (isPower(p.net) ? 0 : Math.abs(trunkX[p.net] - x)), 0);
-      for (let step = 0; step < 80; step++) {
+      for (let step = 0; step < 240; step++) {
         // Search away from the signal line for grounded and supply parts, both ways otherwise.
         const y = prefer + (d.prefer === 8 ? step : d.prefer === -8 ? -step : step % 2 ? -(step + 1) / 2 : step / 2);
         const cost = Math.abs(y - prefer) * 1.2 + reach + (d.shape === "across" && y > line ? 3 : 0);
@@ -297,7 +302,7 @@ export function drawSchematic(netlist: Netlist, layout?: Layout): Drawing {
         if (free) best = { cost, x, y, routes };
       }
     }
-    // The search covers 80 rows, far more than fit on a breadboard.
+    // The search covers 240 rows, more than the biggest pedal here needs.
     if (!best) continue;
     const { x, y, routes } = best;
     taken.push([x + d.room[0], y + d.room[1], x + d.room[2], y + d.room[3]], ...routes.flatMap((r) => r.rows));
@@ -408,7 +413,7 @@ function biasNet({ parts, nets }: Netlist, supply: number): number {
 /** Op-amps (− input first) and transistors: signals go in at one end and come out at the other. */
 const oneWay = ({ part, nets: n }: Wired): { from: number[]; to: number[] }[] => {
   const chip = CHIPS[part.model ?? ""];
-  if (chip) return chip.type === "ota" ? [{ from: [n[1], n[2]], to: [n[5]] }] : chip.line ? [{ from: [n[chip.line.input]], to: [n[chip.line.outs[0]]] }] : chip.type === "echo" ? [{ from: [n[15]], to: [n[14]] }, { from: [n[14]], to: [n[11]] }, { from: [n[12]], to: [n[13]] }] : [];
+  if (chip) return chip.type === "ota" ? [{ from: [n[1], n[2]], to: [n[5]] }] : pathsOf(chip).map(([from, to]) => ({ from: from.map((i) => n[i]), to: (chip.lines ? to.slice(0, 1) : to).map((i) => n[i]) }));
   if (part.kind === "U") return isDual(part.model) ? [{ from: [n[1], n[2]], to: [n[0]] }, { from: [n[5], n[4]], to: [n[6]] }] : [{ from: [n[1], n[2]], to: [n[5]] }];
   return ["Q", "J", "M"].includes(part.kind) ? [{ from: [n[1]], to: [n[0], n[2]] }] : [];
 };

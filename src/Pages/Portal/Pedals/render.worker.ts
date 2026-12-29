@@ -6,7 +6,7 @@ import { Rig, RigPlan } from "./rig";
 
 export type ToWorker =
   | { type: "circuit"; plan: RigPlan; sampleRate: number; restart: boolean }
-  | { type: "render"; id: number; input: Float32Array; probe: number };
+  | { type: "render"; id: number; input: Float32Array; probe: number; /** Nobody's listening, so it needn't be at full quality. */ idle: boolean };
 
 export interface FromWorker {
   id: number;
@@ -42,10 +42,12 @@ scope.onmessage = ({ data }) => {
     if (data.restart || !plan || sizeOf(data.plan) < sizeOf(plan)) coarse = false;
     plan = data.plan;
     late = 0;
-    rig = new Rig(plan, rate, data.restart ? undefined : rig, coarse ? 1 : OVERSAMPLE);
+    rig = new Rig(plan, rate, data.restart ? undefined : rig, coarse ? 1 : rig?.factor ?? OVERSAMPLE);
     return;
   }
   if (!rig) return;
+  const factor = coarse || data.idle ? 1 : OVERSAMPLE;
+  if (factor !== rig.factor) rig = new Rig(plan, rate, rig, factor);
   const started = performance.now();
   const before = rig.misses;
   rig.probe = data.probe;
@@ -63,6 +65,7 @@ scope.onmessage = ({ data }) => {
     },
     [output.buffer]
   );
+  if (data.idle) return;
   late = load > 0.85 ? late + 1 : 0;
   if (late >= 3 && !coarse) {
     coarse = true;

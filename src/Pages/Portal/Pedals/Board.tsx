@@ -5,7 +5,7 @@ import { COLUMNS, Netlist, PITCH, ROW_Y, boardOf, columnsOf, footprint, isFree, 
 import { resistorBands } from "./colourCode";
 import { Heat, shade } from "./heat";
 import { Moving, moment, useMotion } from "./motion";
-import { Circuit, KINDS, Kind, Part, formatValue, inStep, isJack, isChip } from "./parts";
+import { Circuit, KINDS, Kind, Part, formatValue, inStep, isJack, isChip, pinInfo } from "./parts";
 import { Nudge, nudges } from "./stack";
 
 /** What the pointer is over: a part, or everything connected together at one voltage. */
@@ -186,6 +186,24 @@ const Rigid: React.FC<{ part: Part }> = ({ part }) => {
   const c = centre(legs);
   const top = parseHole(part.at[0])!.row <= "e";
   const shortModel = (part.model ?? "").replace(/ \(.*/, "");
+  if (part.kind === "ARD") {
+    const [left, right] = [c.x - P * 7.6, c.x + P * 7.6];
+    const names = pinInfo(part).map(({ name }) => ({ ground: "GND", reset: "RST", "5 V": "5V", "3.3 V": "3V3" }[name] ?? name.replace(/ \(.*/, "")));
+    return (
+      <>
+        <rect x={left} y={c.y - P * 1.25} width={right - left} height={P * 2.5} rx={2} fill="#0b6e8a" stroke="#053846" />
+        <rect x={right - P * 1.1} y={c.y - P * 0.55} width={P * 1.5} height={P * 1.1} rx={1} fill="#c3c7cc" stroke="#777" />
+        <rect x={c.x - P * 1.6} y={c.y - P * 0.5} width={P * 1.6} height={P} rx={1} fill="#1b1b1f" />
+        <Label x={c.x + P * 2.6} y={c.y} size={6}>{shortModel}</Label>
+        {legs.map((l, i) => (
+          <React.Fragment key={i}>
+            <circle cx={l.x} cy={l.y} r={2.2} fill="#d9b54a" />
+            <Label x={l.x} y={l.y + (l.y > c.y ? -5.5 : 5.5)} size={4.6}>{names[i]}</Label>
+          </React.Fragment>
+        ))}
+      </>
+    );
+  }
   if (isChip(part.kind)) {
     const half = part.at.length / 4;
     return (
@@ -228,7 +246,11 @@ const Rigid: React.FC<{ part: Part }> = ({ part }) => {
     return (
       <>
         <rect x={c.x - P * 1.9} y={c.y - P * 0.6} width={P * 3.8} height={P * 1.2} rx={3} fill="#1b1b1f" stroke="#000" />
-        <Label x={c.x} y={c.y}>LED ▸ LDR</Label>
+        {/* A real one is sealed. The window is there to see the light by. */}
+        <rect x={c.x - P * 1.6} y={c.y - P * 0.42} width={P * 3.2} height={P * 0.84} rx={2} fill="#33333b" />
+        <circle cx={(legs[0].x + legs[1].x) / 2} cy={c.y} r={P * 0.32} fill="#7a1f1f" stroke="#c66" strokeWidth={0.6} />
+        <rect x={(legs[2].x + legs[3].x) / 2 - P * 0.42} y={c.y - P * 0.32} width={P * 0.84} height={P * 0.64} rx={P * 0.3} fill="#d9b98a" />
+        <path d={`M${(legs[2].x + legs[3].x) / 2 - P * 0.28} ${c.y - 2} h${P * 0.56} v2 h${-P * 0.56} v2 h${P * 0.56}`} fill="none" stroke="#8a4b1c" strokeWidth={0.9} />
       </>
     );
   // TO-92: the legs read left to right with the flat side facing you, so it faces up when they run the other way.
@@ -332,8 +354,9 @@ export const PartIcon: React.FC<{ part: Part }> = ({ part }) => {
   const right = onRight(part);
   const at = isLoop(part) ? ["~-9,-60", "~9,-60"] : isOffBoard(part) ? [`~${right ? -60 : 60},-9`, `~${right ? -60 : 60},9`] : KINDS[part.kind].shape === "leads" ? ["~-28,0", "~28,0"] : footprint(part.kind, "a2")!;
   const { x, y } = centre(isOffBoard(part) ? [{ x: 0, y: 0 }] : at.map(holeAt));
+  const wide = part.kind === "ARD" ? 220 : 64;
   return (
-    <svg viewBox={`${x - 32} ${y - 26 - (part.kind === "POT" ? P * 0.9 : 0)} 64 52`} aria-hidden style={{ filter: "drop-shadow(0 0 0.5px #bbb) drop-shadow(0 0 0.5px #bbb)" }}>
+    <svg viewBox={`${x - wide / 2} ${y - 26 - (part.kind === "POT" ? P * 0.9 : 0)} ${wide} 52`} aria-hidden style={{ filter: "drop-shadow(0 0 0.5px #bbb) drop-shadow(0 0 0.5px #bbb)" }}>
       <PartView part={{ ...part, at }} place={{ x: 0, y: 0 }} wire={WIRES[1]} />
     </svg>
   );
@@ -344,6 +367,8 @@ export const Board: React.FC<{
   netlist: Netlist;
   /** The part being placed, if any. */
   tool: Kind | null;
+  /** Which piece of a kit the tool is, as two may be of a kind. */
+  piece?: string;
   selected: string | null;
   hover: Hover;
   heat: Heat | null;
@@ -361,11 +386,11 @@ export const Board: React.FC<{
   /** Whether to show how the board got from what it was to this. */
   moving: boolean;
   onMoved: () => void;
-}> = ({ moving, onMoved, circuit, netlist, tool, selected, hover, heat, progress, only, glow, surface, zoom, onPlace, onMove, onSelect, onHover }) => {
+}> = ({ moving, onMoved, circuit, netlist, tool, piece, selected, hover, heat, progress, only, glow, surface, zoom, onPlace, onMove, onSelect, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const svg = React.useRef<SVGSVGElement>(null);
-  const columns = columnsOf(circuit.parts);
+  const columns = columnsOf(circuit.parts, tool === "ARD" ? KINDS.ARD.pins.length / 2 : undefined);
   const boardW = (COLUMNS + 1) * P;
   const boards = Array.from({ length: columns / COLUMNS }, (_, i) => i);
   const last = boards.length - 1;
@@ -374,7 +399,7 @@ export const Board: React.FC<{
   const [pointer, setPointer] = React.useState<string | null>(null);
   const [firstLead, setFirstLead] = React.useState<string | null>(null);
   const [drag, setDrag] = React.useState<{ id: string; lead: number | null; from: string; holes: string[] | null } | null>(null);
-  React.useEffect(() => setFirstLead(null), [tool]);
+  React.useEffect(() => setFirstLead(null), [tool, piece]);
   /** Turned over sideways, so left and right swap and the rows stay put. */
   const flipped = surface === "Perfboard, solder side";
 
@@ -623,17 +648,18 @@ export const Board: React.FC<{
       })}
       {/* The light is over everything near it. From underneath, the board hides it. */}
       {!flipped && !motion && parts.filter((p) => glow[p.id] && shown(p) && here(p)).map((p) => {
-        const { x, y } = middle(p, nudge[p.id]);
-        const colour = /^LED (\w+)/.exec(p.model!)![1];
+        const sealed = p.kind === "OPTO";
+        const { x, y } = sealed ? centre(p.at.slice(0, 2).map(holeAt)) : middle(p, nudge[p.id]);
+        const colour = sealed ? "red" : /^LED (\w+)/.exec(p.model!)![1];
         return (
           <g key={p.id} opacity={glow[p.id]} style={{ pointerEvents: "none", transition: "opacity 50ms linear" }}>
             <radialGradient id={`glow-${colour}`}>
               <stop offset="0.25" stopColor={colour} stopOpacity={0.85} />
               <stop offset="1" stopColor={colour} stopOpacity={0} />
             </radialGradient>
-            <circle cx={x} cy={y} r={30} fill={`url(#glow-${colour})`} />
-            <circle cx={x} cy={y} r={7} fill={colour} />
-            <circle cx={x} cy={y} r={4} fill="#fff" opacity={0.85} />
+            <circle cx={x} cy={y} r={sealed ? 13 : 30} fill={`url(#glow-${colour})`} />
+            <circle cx={x} cy={y} r={sealed ? 4.5 : 7} fill={colour} />
+            <circle cx={x} cy={y} r={sealed ? 2.4 : 4} fill="#fff" opacity={0.85} />
           </g>
         );
       })}

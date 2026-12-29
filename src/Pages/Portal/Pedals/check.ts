@@ -1,6 +1,7 @@
 // Looks a circuit over for the mistakes that stop a pedal working or damage a part.
 
 import type { Probe, Readings } from "./engine";
+import { clocksOf, rampOf } from "./clocks";
 import { CHIPS, isDual } from "./library";
 import { Netlist, NetPart, plusRails } from "./netlist";
 import { formatValue, pinInfo, isChip } from "./parts";
@@ -30,6 +31,7 @@ export function checkCircuit(netlist: Netlist, rest: Readings & { drops: Probe[]
   const joins: number[] = [];
   parts.forEach((p) => p.nets.forEach((n) => (joins[n] = (joins[n] ?? 0) + 1)));
   const alone = (net: number) => joins[net] === 1;
+  const clocks = clocksOf(netlist);
   const volts = (net: number) => rest.nets[net].dc;
 
   const batteries = parts.filter((p) => p.kind === "BAT");
@@ -52,12 +54,26 @@ export function checkCircuit(netlist: Netlist, rest: Readings & { drops: Probe[]
       const supply = chip?.plus ?? (dual ? 7 : 6);
       const minus = chip?.minus ?? 3;
       optional = chip?.spare ?? (dual ? (p.nets.slice(4, 7).every(alone) ? [4, 5, 6] : []) : [0, 4, 7]);
-      if (volts(p.nets[supply]) - volts(p.nets[minus]) < 1) {
+      if (chip?.type === "nano") {
+        if (volts(p.nets[supply]) - volts(p.nets[minus]) < 4 || (alone(p.nets[3]) && alone(p.nets[28]))) add(`${p.id} has no power. Give it 7 to 12 V on VIN (pin 30), such as the battery's +, and join GND (pin 29) to ground.`, p);
+        const fault = rest.faults?.[p.id];
+        if (fault) add(`${p.id}'s sketch has stopped. ${fault}`, p);
+        p.nets.forEach((n, i) => {
+          const [v, most] = [volts(n) - volts(p.nets[minus]), i === 29 ? 12.5 : 5.5];
+          if (!alone(n) && (v > most || v < -0.5)) add(`${p.id} ${pinName(p, i)} is at ${formatValue(v, "V")}, which can destroy it. ${i === 29 ? "VIN takes 7 to 12 V" : "Its pins only take 0 to 5 V"}.`, p);
+        });
+      } else if (volts(p.nets[supply]) - volts(p.nets[minus]) < 1) {
         optional = [...optional, minus, supply];
         add(`${p.id} has no power. The ${p.model} needs + on pin ${supply + 1} and ground on pin ${minus + 1}.`, p);
       }
-      if (chip?.type === "bbd" && !parts.some((o) => CHIPS[o.model ?? ""]?.type === "clock" && [o.nets[1], o.nets[3]].every((net) => net === p.nets[1] || net === p.nets[5])))
-        add(`${p.id} has no clock, so nothing comes out. Join its clock 1 and clock 2 to an MN3102's pins 2 and 4.`, p);
+      const unclocked = chip?.lines?.some(({ input, clocks: [a, b] }) => !alone(p.nets[input]) && p.nets[input] !== 0 && (p.nets[a] === p.nets[b] || !clocks[p.nets[a]] || clocks[p.nets[a]].from !== clocks[p.nets[b]]?.from));
+      if (unclocked) add(`${p.id} has no clock, so nothing comes out. ${p.kind === "U" ? "Join its clock 1 and clock 2 to an MN3102's pins 2 and 4." : "Join each clock 1 and clock 2 to opposite ticks, such as a CD4027's pins 14 and 15."}`, p);
+      if (chip?.type === "comparator" && !rampOf(p, netlist).length) add(`${p.id} isn't wired as a clock, the only job the ${p.model} is simulated in. It needs a capacitor from pin 3 to ground and a diode from pin 3 to pin 7.`, p);
+      if (chip?.type === "digipot") {
+        const told = [0, 1, 2].every((i) => parts.some((o) => o.kind === "ARD" && o.nets.some((n, leg) => n === p.nets[i] && /^[DA]\d/.test(pinInfo(o)[leg].name))));
+        if (!told) add(`${p.id} has nobody to turn it. Join its pins 1, 2 and 3 straight to an Arduino's digital pins.`, p);
+        if (volts(p.nets[7]) - volts(p.nets[3]) > 5.8) add(`${p.id} has more than 5 V, which can destroy it. Feed it from the Arduino's 5 V pin.`, p);
+      }
       const outputs = chip && chip.type !== "ota" ? [] : dual ? [0, 6] : [5];
       outputs.filter((i) => power.has(p.nets[i])).forEach((i) => add(`${p.id} ${pinName(p, i)} is joined straight to the supply or ground.`, p));
     }

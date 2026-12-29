@@ -1,10 +1,11 @@
-import { Sim } from "./engine";
+import { Readings, Sim } from "./engine";
 import { drawSchematic, layoutOf, moved } from "./layout";
-import { buildNetlist, footprint, isFree, joints, parseHole, shifted } from "./netlist";
+import { Netlist, buildNetlist, footprint, isFree, joints, parseHole, shifted } from "./netlist";
 import { Circuit, KINDS, formatValue, parseValue, shoppingList, stockSteps, stockValue, toCsv } from "./parts";
 import { EFFECTS, PRESETS } from "./presets";
+import { Rig } from "./rig";
 import { buildSteps } from "./steps";
-import { heatOf, shade } from "./heat";
+import { Motion, heatOf, motionAt, shade, stirs } from "./heat";
 import { measurePart, overLast } from "./Readout";
 
 const RATE = 48000;
@@ -92,6 +93,62 @@ it("compresses in the fuzzes: ten times the input is nowhere near ten times the 
   }
 });
 
+it("wires the compressors as published", () => {
+  const dyna = preset("MXR Dyna Comp");
+  expect(joined(dyna, "U1", 4)).toEqual(["R17", "U1"]);
+  expect(joined(dyna, "C9", 0)).toEqual(["C9", "Q3", "Q4", "Q5", "R16"]);
+  const squeezer = preset("Orange Squeezer");
+  expect(joined(squeezer, "Q1", 0)).toEqual(["C2", "C6", "Q1", "R2"]);
+  expect(joined(squeezer, "C5", 0)).toEqual(["C5", "D1", "R8", "R9"]);
+});
+
+describe("the Echoflanger", () => {
+  const set = (knobs: Record<string, number>) => {
+    const net = preset("EHX Echoflanger");
+    net.parts.forEach((p) => p.name && knobs[p.name] !== undefined && (p.pos = knobs[p.name]));
+    return new Sim(net, RATE);
+  };
+  const still = { Blend: 0, Sweep: 0, Feedback: 0 };
+
+  it("is wired as published", () => {
+    const net = preset("EHX Echoflanger");
+    expect(joined(net, "U2", 4)).toEqual(["C23", "R2", "U2"]);
+    expect(joined(net, "U4", 1)).toEqual(["R14", "U4", "U6"]);
+    expect(joined(net, "U10", 2)).toEqual(["C36", "C37", "D6", "Q1", "U10"]);
+    expect(joined(net, "U7", 1)).toEqual(["C34", "R48", "U7", "U8"]);
+  });
+
+  it("gives back what the compressor half took: as loud for soft notes as hard ones", () => {
+    const gain = (volts: number) => rms(set(still).process(sine(volts, 0.4)).slice(RATE * 0.2)) / volts;
+    expect(gain(0.02) / gain(0.3)).toBeCloseTo(1, 1);
+  });
+
+  it("delays by a few thousandths of a second, or tens of them on Long delay", () => {
+    /** When a click comes out, in ms. */
+    const due = (knobs: Record<string, number>) => {
+      const sim = set({ ...still, ...knobs });
+      sim.process(new Float32Array(RATE / 10));
+      const out = Array.from(sim.process(Float32Array.from({ length: RATE / 5 }, (_, i) => (i < 24 ? 0.3 : 0))), Math.abs);
+      const most = Math.max(...out);
+      return (out.findIndex((v) => v > most / 2) / RATE) * 1000;
+    };
+    const [short, middling, long] = [due({ Tune: 0 }), due({ Tune: 1 }), due({ Tune: 1, "Long delay": 1 })];
+    expect(short).toBeLessThan(2.5);
+    expect(middling).toBeGreaterThan(short + 2);
+    expect(long).toBeGreaterThan(40);
+    expect(long).toBeLessThan(75);
+  });
+
+  it("rings with Feedback up, and stays quiet with nothing playing", () => {
+    const tail = (Feedback: number) => {
+      const out = set({ ...still, Feedback, Tune: 1 }).process(Float32Array.from({ length: RATE / 10 }, (_, i) => (i < 96 ? 0.2 * Math.sin((i * Math.PI) / 24) : 0)));
+      return Math.max(...Array.from(out.slice(RATE * 0.02), Math.abs));
+    };
+    expect(tail(1)).toBeGreaterThan(tail(0) * 20);
+    expect(Math.max(...Array.from(set({ Feedback: 1 }).process(new Float32Array(RATE / 2)).slice(RATE / 4), Math.abs))).toBeLessThan(0.001);
+  });
+});
+
 it("swells several times a second in the tremolo, and the Speed knob changes how often", () => {
   const swells = (pos: number) => {
     const net = preset("Tremolo");
@@ -161,6 +218,39 @@ it("shows lower and upper bounds while playing, held over several reports", () =
   const rows = (m: typeof held) => measurePart(net.parts.find((p) => p.id === "R2")!, { ...resting, ...m, probes: sim.probes, drops: sim.drops, live: true });
   expect(rows(held).filter(([label]) => label === "Low to high")).toHaveLength(2);
   expect(rows(resting).filter(([label]) => label === "Low to high")).toHaveLength(0);
+});
+
+it("moves the heatmap with the wave, stage by stage, and only where something moves", () => {
+  const net = preset("Fuzz Face");
+  const sim = new Sim(net, RATE);
+  const rest = sim.resting();
+  sim.process(sine(0.05, 0.2));
+  sim.read();
+  sim.process(sine(0.05, 0.05));
+  const report = sim.read();
+  const film = report.film!;
+  expect(film.seconds).toBeCloseTo(0.05, 2);
+  const moments = Array.from({ length: 81 }, (_, i) => motionAt(film, 0.1 + i / 100, [report]));
+  const at = (part: string, pin: number) => net.parts.find((p) => p.id === part)!.nets[pin];
+  const level = (motion: Motion, n: number) => heatOf("Volts", { ...rest, ...report, probes: sim.probes, drops: sim.drops, live: true, motion }, 9)!.nets![n];
+  const seen = (n: number) => moments.map((m) => level(m, n));
+  const travel = (n: number) => Math.max(...seen(n)) - Math.min(...seen(n));
+  expect(travel(0)).toBe(0);
+  expect(travel(net.parts.find((p) => p.kind === "BAT")!.nets[0])).toBeLessThan(0.05);
+  expect(travel(at("Q1", 0))).toBeGreaterThan(0.1);
+  // No flashes: each of these is a tenth of a second.
+  const steps = seen(at("IN1", 0)).slice(1).map((v, i) => Math.abs(v - seen(at("IN1", 0))[i]));
+  expect(Math.max(...steps)).toBeLessThan(0.25);
+  // 220 Hz for 40 ms.
+  const guitar = at("IN1", 0);
+  const wave = moments.map((m) => m.nets[guitar]);
+  expect(wave.filter((v, i) => i && v > 0 && wave[i - 1] <= 0).length).toBe(8);
+  // Nothing jumps from one film to the next.
+  expect(motionAt(film, 0, [report]).nets.concat(motionAt(film, 1, [report]).nets).every((v) => Math.abs(v) === 0)).toBe(true);
+  // A slow sweep shows as it happens.
+  const slow = { ...report, nets: report.nets.map((r) => ({ ...r, rms: 0 })) };
+  const higher = { ...slow, nets: slow.nets.map((r, n) => (n ? { ...r, dc: r.dc + 1 } : r)) };
+  expect(motionAt(film, 0, [slow, higher]).drift.slice(1).every((v) => Math.abs(v - 0.5) < 1e-9)).toBe(true);
 });
 
 it("lights up the heatmap between ground and the supply", () => {
@@ -309,4 +399,22 @@ describe("arranging the schematic by hand", () => {
     expect(spot(next, "R9")).toEqual(spot(drawing, "R9"));
     expect(drawSchematic({ ...net, parts: parts.filter((p) => p.id !== "R9") }).symbols).toHaveLength(drawing.symbols.length - 1);
   });
+});
+
+it("keeps running without a guitar only when something moves by itself", () => {
+  const restless = (net: Netlist) => {
+    const rig = new Rig({ before: [], main: net, loops: {}, after: [] }, RATE, undefined, 1);
+    let [before, last] = [undefined as Readings | undefined, false];
+    // Three seconds for an oscillator to start, then whether it's still going.
+    for (let i = 0; i < 70; i++) {
+      rig.process(new Float32Array(2048));
+      const now = rig.read();
+      last = stirs(now, before) || (i > 60 && last);
+      before = now;
+    }
+    return last;
+  };
+  expect(restless(preset("Tremolo"))).toBe(true);
+  expect(restless(preset("Fuzz Face"))).toBe(false);
+  expect(restless(preset("ProCo RAT"))).toBe(false);
 });

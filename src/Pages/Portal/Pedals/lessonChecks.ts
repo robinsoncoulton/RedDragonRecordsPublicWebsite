@@ -56,7 +56,29 @@ export function checkLessons(from: number, to?: number) {
     });
   });
 
-  it.each(table(builds.filter((l) => l.find)))("%s: the value to find starts wrong, and the calculator's answer passes", (_, lesson) => {
+  it.each(table(LESSONS))("%s: its formulas point at parts it has, with the values they say", (_, lesson) => {
+    const circuits = [undefined, lesson.answer, ...(lesson.options ?? []).map((o) => o.put)].map((put) => withParts(lesson, put));
+    lesson.sums.forEach((worked) => {
+      Object.entries(worked.parts!).forEach(([name, ids]) => {
+        const { unit } = SUMS[worked.sum].vars[name];
+        const found = ids.split(" ").map((id) => circuits.flat().filter((p) => p.id === id));
+        expect([name, ids, found.every((same) => same.length > 0)]).toEqual([name, ids, true]);
+        const kinds = found.map(([p]) => p.kind);
+        if (unit === "F") expect([name, kinds.every((k) => k === "C")]).toEqual([name, true]);
+        if (unit === "Ω") expect([name, kinds.includes("C") || kinds.includes("D")]).toEqual([name, false]);
+        // A question has several values to try, and a value made of several resistors isn't any one's.
+        const plain = !lesson.options && (unit === "F" || (unit === "Ω" && ids.split(" ").length === 1)) && name in worked.with;
+        const wrong = plain ? found.filter((same) => same[0].value !== undefined && !same.some((p) => p.value === worked.with[name])) : [];
+        expect([name, wrong.map((same) => same[0].id)]).toEqual([name, []]);
+      });
+    });
+    // What's left to find is what the last formula works out.
+    const last = lesson.sums[lesson.sums.length - 1];
+    if (lesson.find) expect(last.parts![missing(last)].split(" ")).toEqual(expect.arrayContaining(Object.keys(lesson.find)));
+  });
+
+  const finds = builds.filter((l) => l.find);
+  if (finds.length) it.each(table(finds))("%s: the value to find starts wrong, and the calculator's answer passes", (_, lesson) => {
     const [id, ...others] = Object.keys(lesson.find!);
     expect(others).toEqual([]);
     const { kind } = lesson.answer!.find((p) => p.id === id)!;

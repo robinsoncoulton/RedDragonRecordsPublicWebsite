@@ -18,9 +18,12 @@ import { Netlist, buildNetlist } from "./netlist";
 import type { Circuit, Part } from "./parts";
 import type { Section } from "./sections";
 import { Prose } from "./Prose";
+import type { Study } from "./study";
 import { Quiet, control } from "./styles";
 
 const STARTERS = ["What could be wrong with it?", "How does it work, stage by stage?", "Suggest some mods, and what each would sound like."];
+const LESSON_STARTERS = ["Explain the idea behind this lesson.", "What should I be thinking about here?", "Where is this used in real pedals?"];
+const ANSWERED_STARTERS = ["Walk me through why the answer works.", "What happens if I change the values?", "Where is this used in real pedals?"];
 /** Earlier messages sent along with a question. Every one is paid for again. */
 const REMEMBERED = 6;
 /** Between steps when they follow on by themselves, to take in what changed. */
@@ -288,7 +291,9 @@ export const Ask: React.FC<{
   /** Changes the board, showing how. `id` is the part to look at. */
   onBoard: (parts: Part[], id: string | null) => void;
   onClose: () => void;
-}> = ({ hidden, playing, listen, circuit, opened, netlist, rest, problems, sections, selected, moving, onBoard, onClose }) => {
+  /** The lesson it's about, if there is one. */
+  study?: Study;
+}> = ({ hidden, playing, listen, circuit, opened, netlist, rest, problems, sections, selected, moving, onBoard, onClose, study }) => {
   const { theme } = useTheme();
   const [messages, setMessages] = React.useState<Message[]>([]);
   const [text, setText] = React.useState("");
@@ -356,7 +361,7 @@ export const Ask: React.FC<{
       if (!current()) return;
       const pointing = selected && netlist.parts.some((p) => p.id === selected) ? ` (I have ${selected} selected.)` : "";
       const history = messages.slice(-REMEMBERED).map((m) => ({ role: m.role, text: said(m) }));
-      const answer = await pedals.ask(writeBrief(circuit.name, netlist, rest, problems, sections, points, listen()), [...history, { role: "user", text: asked.text + pointing }], (more) => current() && setLive((l) => ({ text: (l?.text ?? "") + more, shown: l?.shown ?? 0 })), signal);
+      const answer = await pedals.ask([writeBrief(circuit.name, netlist, rest, problems, sections, points, listen()), study?.text].filter(Boolean).join("\n"), [...history, { role: "user", text: asked.text + pointing }], (more) => current() && setLive((l) => ({ text: (l?.text ?? "") + more, shown: l?.shown ?? 0 })), signal, study && (study.answered ? "answered" : "working"));
       if (!current()) return;
       const plan = await planned(circuit, answer.steps);
       if (!current()) return;
@@ -476,13 +481,15 @@ export const Ask: React.FC<{
     );
   };
 
+  const title = study ? "Ask about this lesson" : "Ask about this circuit";
+  const starters = !study ? STARTERS : study.answered ? ANSWERED_STARTERS : LESSON_STARTERS;
   const spent = messages.reduce((sum, m) => sum + (m.role === "assistant" ? m.cost : 0), 0);
   // On the body, as the page itself sits underneath the site's header.
   return createPortal(
-    <Panel theme={theme} aria-label="Ask about this circuit" $open={!hidden}>
+    <Panel theme={theme} aria-label={title} $open={!hidden}>
       <MakeRoom $open={!hidden} />
       <header>
-        <h2>Ask about this circuit</h2>
+        <h2>{title}</h2>
         <Quiet theme={theme} type="button" onClick={onClose}>Close</Quiet>
       </header>
       <Talk
@@ -494,7 +501,7 @@ export const Ask: React.FC<{
           follow.current = t.scrollHeight - t.scrollTop - t.clientHeight < 60;
         }}
       >
-        {!messages.length && STARTERS.map((q) => <Quiet key={q} theme={theme} type="button" style={{ whiteSpace: "normal", textAlign: "left" }} onClick={() => send(q)}>{q}</Quiet>)}
+        {!messages.length && starters.map((q) => <Quiet key={q} theme={theme} type="button" style={{ whiteSpace: "normal", textAlign: "left" }} onClick={() => send(q)}>{q}</Quiet>)}
         {messages.map((m, i) =>
           m.role === "user" ? (
             <Asked key={i} theme={theme}>{m.text}</Asked>
@@ -521,7 +528,7 @@ export const Ask: React.FC<{
       >
         <textarea
           aria-label="Your question"
-          placeholder="Why does it lose bass?"
+          placeholder={study ? "Why does a capacitor block bass?" : "Why does it lose bass?"}
           rows={2}
           maxLength={1500}
           value={text}
@@ -534,6 +541,7 @@ export const Ask: React.FC<{
         />
         <ActionButton theme={theme} type="submit" $solid disabled={busy || !text.trim()}>Ask</ActionButton>
       </form>
+      {study && !study.answered && <Meta theme={theme}>It'll reason it out with you, but won't hand over the whole answer until you've passed{study.hinted ? " or used every hint" : ""}.</Meta>}
       <Meta theme={theme}>{spent > 0 ? `This conversation has cost about ${dollars(spent)}. ` : ""}{playing ? "It gets the scope and spectrum of the last few seconds." : "Press Play first and it can check the sound too."} It can be wrong, so listen and measure.</Meta>
     </Panel>,
     document.body

@@ -2,7 +2,7 @@
 
 import type { Goal } from "./mark";
 import { parseHole } from "./netlist";
-import { KINDS, Kind, LABELS, Part, specOf } from "./parts";
+import { KINDS, Kind, LABELS, Part, isJack, specOf } from "./parts";
 import type { SumName, Worked } from "./sums";
 
 export interface Option {
@@ -27,6 +27,8 @@ export interface Lesson {
   answer?: Part[];
   /** A part whose value isn't given, and the wrong one it starts with. */
   find?: Record<string, number>;
+  /** Shows the answer's schematic from the start: the job is to build it. */
+  drawn?: true;
   /** Every other part and block is on offer too. */
   open?: true;
   /** The formulas it needs, with its own numbers in. */
@@ -47,12 +49,13 @@ export const part = (id: string, kind: Kind, spec: number | string | null, at: s
   at: at.split(" "),
   ...extra,
 });
-export const sum = (name: SumName, given: Worked["with"], note: string): Worked => ({ sum: name, with: given, note });
+/** `parts`: which ones each value stands for, like "R4 R5". Leave out values that aren't any part's. */
+export const sum = (name: SumName, given: Worked["with"], note: string, parts: Record<string, string>): Worked => ({ sum: name, with: given, note, parts });
 export const wire = (id: string, at: string) => part(id, "WIRE", null, at);
 
-/** The pieces a build starts with: everything in its answer but the wires. They keep their names, so a piece is used up while a part of that name is on the board. */
-export const kitOf = ({ answer = [], find = {} }: Lesson): Part[] =>
-  answer.filter((p) => p.kind !== "WIRE").map((p) => (p.id in find ? { ...p, value: find[p.id] } : p));
+/** The pieces a build starts with: everything in its answer but the wires. They keep their names, so a piece is used up while a part of that name is on the board. An Arduino whose sketch is to be written has the one it starts with. */
+export const kitOf = ({ parts, answer = [], find = {} }: Lesson): Part[] =>
+  answer.filter((p) => p.kind !== "WIRE").map((p) => (p.kind === "ARD" ? parts.find((o) => o.id === p.id) ?? p : p.id in find ? { ...p, value: find[p.id] } : p));
 
 /** The lesson's own circuit with a change made, whatever has been done to the board since. */
 export const withParts = ({ parts }: Lesson, put: Part[] = []): Part[] => [...parts.filter((p) => !put.some((q) => q.id === p.id)), ...put];
@@ -63,7 +66,21 @@ const where = (hole: string) => {
 };
 /** "10 nF capacitor: column 9 (top) to the top − rail". */
 const placing = (p: Part, secret: boolean) =>
-  `${[secret ? "" : specOf(p), (LABELS[p.kind] ?? KINDS[p.kind].label).replace(/\b[A-Z][a-z]/g, (start) => start.toLowerCase())].filter(Boolean).join(" ")}: ${KINDS[p.kind].shape === "leads" ? p.at.map(where).join(" to ") : `first leg in ${p.at[0]}`}`;
+  `${[secret ? "" : specOf(p), (LABELS[p.kind] ?? KINDS[p.kind].label).replace(/\b[A-Z][a-z]/g, (start) => start.toLowerCase())].filter(Boolean).join(" ")}: ${KINDS[p.kind].shape === "leads" ? p.at.map(where).join(" to ") : p.at.length <= 4 ? `legs in ${p.at.join(", ")}, first to last` : `leg 1 in ${p.at[0]}`}`;
+const places = (answer: Part[], find: Lesson["find"] = {}) => `Where they go. ${answer.map((p) => placing(p, p.id in find)).join("; ")}.`;
+
+/** What's on the board before a circuit is built from its schematic (the battery, the jacks and the wires between rails), and the parts to build it with. */
+export const toBuild = (board: Part[]) => {
+  const isThere = (p: Part) => p.kind === "BAT" || isJack(p.kind) || (p.kind === "WIRE" && p.at.every((h) => /[+-]/.test(h)));
+  return { given: board.filter(isThere), kit: board.filter((p) => !isThere(p) && p.kind !== "WIRE") };
+};
+
+/** A whole circuit to build from its schematic. */
+export const fromDrawing = (id: string, title: string, board: Part[], rest: Pick<Lesson, "task" | "goals" | "sums" | "why" | "hear"> & { hints: string[] }): Lesson => {
+  const { given } = toBuild(board);
+  const answer = board.filter((p) => !given.includes(p));
+  return { ...rest, id, title, drawn: true, parts: given, answer, hints: [...rest.hints, places(answer)] };
+};
 
 export type Round = Pick<Lesson, "task" | "goals" | "sums" | "why" | "hear" | "find" | "open"> & {
   /** The parts taken off the board, to be put back. */
@@ -83,6 +100,6 @@ export const rounds = (id: string, title: string, board: Part[], list: Round[]):
       title: `${title}, ${i + 1} of ${list.length}`,
       parts: parts.filter((p) => !gaps.includes(p.id)),
       answer,
-      hints: [...hints, `Where they go. ${answer.map((p) => placing(p, !!rest.find && p.id in rest.find)).join("; ")}.`],
+      hints: [...hints, places(answer, rest.find)],
     };
   });

@@ -6,7 +6,7 @@ import { COLUMNS, buildNetlist, parseHole } from "./netlist";
 import type { Part } from "./parts";
 import { BLANK, PRESETS } from "./presets";
 
-const step = (s: Partial<Step>): Step => ({ do: "change", part: "", kind: null, value: null, model: null, knob: null, name: null, joins: null, why: "", ...s });
+const step = (s: Partial<Step>): Step => ({ do: "change", part: "", kind: null, value: null, model: null, knob: null, name: null, joins: null, code: null, why: "", ...s });
 const preset = (name: string) => PRESETS.find((p) => p.name === name)!;
 const nets = (parts: Part[]) => buildNetlist({ name: "", parts }).parts.map((p) => [p.id, p.nets]);
 const cols = (parts: Part[], ids: string[]) => parts.filter((p) => ids.includes(p.id)).flatMap((p) => p.at.map((h) => parseHole(h)!.col));

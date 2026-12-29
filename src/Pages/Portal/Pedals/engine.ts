@@ -4,8 +4,11 @@
 // only works on the few voltages that control a curved part ("ports"), which keeps it real-time.
 
 import { NetPart, Netlist, plusRails } from "./netlist";
-import { Buckets, Timing, clockRate, echoTime, squash } from "./bbd";
-import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, Opamp, VT, isDual } from "./library";
+import { Buckets, EMPTY, Timing, clockRate, echoTime, rampRate, squash } from "./bbd";
+import { Nano } from "./nano";
+import { STARTER } from "./sketches";
+import { Ticks, clocksOf, rampOf } from "./clocks";
+import { BJTS, CHIPS, DIODES, JFETS, MOSFETS, OPAMPS, Opamp, VT, isDual, pathsOf } from "./library";
 import { taper, isChip } from "./parts";
 
 /** Leak from every net to ground, so a net with nothing holding it still has a voltage. */
@@ -19,6 +22,8 @@ const MAX_ITERATIONS = 60;
 export const OVERSAMPLE = 2;
 /** Measure on every 4th step (24 kHz), often enough to catch the peaks. */
 const METER_EVERY = 4;
+/** Seconds a frame of `Readings.film` lasts. */
+const FRAME = 1 / 1500;
 
 type Pair = [number, number];
 
@@ -42,6 +47,10 @@ export interface Readings {
   currents: Reading[];
   /** Same order as `Sim.drops`: volts across parts. Not the difference of two `nets`, whose peaks come at different times. */
   across: Reading[];
+  /** The nets and currents over that time, a moment at a time, and how long it was. */
+  film?: { nets: Float32Array[]; currents: Float32Array[]; seconds: number };
+  /** What's wrong with an Arduino's sketch, by its id, if anything is. */
+  faults?: Record<string, string>;
 }
 
 /** A curved part: `ins` are the voltages that control it, `outs` the currents it draws (first net → second). */
@@ -366,6 +375,82 @@ function follower(key: string, [c, b, e]: number[], gain: number): Device {
   };
 }
 
+/** An NE570's gain cell: passes its input on as a current, more of it the higher `level` is, volts on the detector's capacitor. */
+function gainCell(key: string, input: Pair, out: number, level: () => number): Device {
+  return {
+    key,
+    labels: ["gain cell"],
+    ins: [input],
+    outs: [[0, out]],
+    eval(v, vo, i, io, d) {
+      // Its 20 kΩ, 10 kΩ and 140 µA are from the data sheet.
+      d[0] = (2 * Math.max(0, level())) / 10e3 / 140e-6 / 20e3;
+      i[io] = d[0] * v[vo];
+    },
+    tolerance: 1e-4,
+    limit: (next) => next,
+  };
+}
+
+/** A CMOS switch joining `common` to `x` (0), `y` (1) or neither. */
+function analogSwitch(key: string, label: string, [x, y, common]: number[], side: () => number): Device {
+  // At 15 V; a few times more on a 9 V battery, which is still little beside what it switches.
+  const ON = 1 / 100;
+  return {
+    key,
+    labels: [`X to common ${label}`, `Y to common ${label}`],
+    ins: [[x, common], [y, common]],
+    outs: [[x, common], [y, common]],
+    eval(v, vo, i, io, d) {
+      const to = side();
+      d[0] = to === 0 ? ON : 0;
+      d[3] = to === 1 ? ON : 0;
+      d[1] = d[2] = 0;
+      i[io] = d[0] * v[vo];
+      i[io + 1] = d[3] * v[vo + 1];
+    },
+    tolerance: 1e-4,
+    limit: (next) => next,
+  };
+}
+
+/** A pot turned by numbers: 0 to 255 sent as a command and a value, 16 bits in all, while its select pin is low. */
+function digipot(key: string, [a, w, b]: number[], ohms: number): { device: Device; hear: (pin: "select" | "clock" | "data", high: boolean) => void } {
+  /** In its wiper. */
+  const CONTACT = ohms > 2e4 ? 125 : 52;
+  let [selected, bit, bits, count] = [false, 0, 0, 0];
+  const device: Device = {
+    key,
+    labels: ["A – wiper", "wiper – B"],
+    ins: [[a, w], [w, b]],
+    outs: [[a, w], [w, b]],
+    state: 128,
+    eval(v, vo, i, io, d) {
+      d[0] = 1 / (CONTACT + (ohms * (256 - device.state!)) / 256);
+      d[3] = 1 / (CONTACT + (ohms * device.state!) / 256);
+      d[1] = d[2] = 0;
+      i[io] = d[0] * v[vo];
+      i[io + 1] = d[3] * v[vo + 1];
+    },
+    tolerance: 1e-4,
+    limit: (next) => next,
+  };
+  return {
+    device,
+    hear(pin, high) {
+      if (pin === "data") bit = Number(high);
+      else if (pin === "clock") {
+        if (selected && high) [bits, count] = [((bits << 1) | bit) & 0xffff, count + 1];
+      } else {
+        // Command 01 writes, to pot 0. Anything but whole commands is ignored.
+        if (high && selected && count && count % 16 === 0 && (bits & 0x3100) === 0x1100) device.state = bits & 0xff;
+        if (selected === high) [bits, count] = [0, 0];
+        selected = !high;
+      }
+    },
+  };
+}
+
 /** A pin that a chip holds at a voltage, worked out from the step before, through `1 / g` ohms. */
 interface Held {
   net: number;
@@ -422,7 +507,7 @@ function signalNets({ parts }: Netlist): { heard: Set<number>; loops: Set<number
   const ways = (p: NetPart): [number[], number[]][] => {
     const n = p.nets;
     const chip = CHIPS[p.model ?? ""];
-    if (chip) return chip.type === "ota" ? [[[n[1], n[2], n[4]], [n[0], n[5]]], ...(chip.follower ? [[[n[0]], [n[5], n[7]]] as [number[], number[]]] : [])] : chip.line ? [[[n[chip.line.input]], chip.line.outs.map((o) => n[o])]] : chip.type === "echo" ? [[[n[15]], [n[14]]], [[n[14]], [n[11]]], [[n[12]], [n[13]]]] : [];
+    if (chip) return chip.type === "ota" ? [[[n[1], n[2], n[4]], [n[0], n[5]]], ...(chip.follower ? [[[n[0]], [n[5], n[7]]] as [number[], number[]]] : [])] : ["comparator", "divider", "inverter"].includes(chip.type) ? [] : pathsOf(chip).map(([from, to]) => [from, to].map((pins) => (chip.type === "switch" ? [...from, ...to] : pins).map((i) => n[i])) as [number[], number[]]);
     if (p.kind === "U") return isDual(p.model) ? [[[n[1], n[2]], [n[0]]], [[n[4], n[5]], [n[6]]]] : [[[n[1], n[2]], [n[5]]]];
     if (p.kind === "Q") return [[[n[1], n[2]], [n[0], n[2]]]];
     if (p.kind === "J" || p.kind === "M") return [[n, [n[0], n[2]]]];
@@ -538,6 +623,27 @@ function solveAgain(a: Float64Array, b: Float64Array, n: number, swaps: Uint16Ar
   backwards(a, b, n);
 }
 
+/** Adds to `to` the rows of `table` in `list`, each times its own `amounts`. Four at a time, which is most of the simulator's speed. */
+function addRows(to: Float64Array, table: Float64Array, list: Uint16Array, count: number, amounts: Float64Array) {
+  const width = to.length;
+  let l = 0;
+  for (; l + 3 < count; l += 4) {
+    const a = amounts[list[l]];
+    const b = amounts[list[l + 1]];
+    const c = amounts[list[l + 2]];
+    const d = amounts[list[l + 3]];
+    let p = list[l] * width;
+    let q = list[l + 1] * width;
+    let r = list[l + 2] * width;
+    let s = list[l + 3] * width;
+    for (let i = 0; i < width; i++) to[i] += a * table[p++] + b * table[q++] + c * table[r++] + d * table[s++];
+  }
+  for (; l < count; l++) {
+    const amount = amounts[list[l]];
+    for (let i = 0, at = list[l] * width; i < width; i++) to[i] += amount * table[at + i];
+  }
+}
+
 /** Low-pass for 2× oversampling: 63-tap windowed sinc, flat to about 18 kHz at 48 kHz. */
 const FIR = (() => {
   const taps = 63;
@@ -604,9 +710,9 @@ class Fir {
 /** The circuit reduced to what Newton needs: the net impedances and how device currents move the ports. */
 interface System {
   inverse: Float64Array;
-  /** Port voltage per current pushed into a net (ins × nets). */
+  /** Port voltage per current pushed into a net (nets × ins). */
   pick: Float64Array;
-  /** Net voltage per device current (nets × outs). */
+  /** Net voltage per device current (outs × nets). */
   w: Float64Array;
   /** Port voltage per device current (outs × ins, so the inner loop reads straight along it). */
   k: Float64Array;
@@ -617,7 +723,7 @@ export class Sim {
   readonly drops: Probe[] = [];
   /** Samples where Newton gave up; the last guess was used. */
   misses = 0;
-  /** Nets including the ones inside Darlingtons, which come last and aren't reported. */
+  /** Nets including the ones inside Darlingtons and companders, which come last and aren't reported. */
   private readonly n: number;
   private readonly shown: number;
   private readonly dt: number;
@@ -628,10 +734,16 @@ export class Sim {
   private readonly storage: Storage[] = [];
   private readonly held: Held[] = [];
   private readonly delays: Delay[] = [];
+  private readonly nanos: { id: string; nano: Nano; pins: { pin: number; net: number; held: Held }[]; supply: () => number; ground: number; changes: number }[] = [];
+  /** What each net's digital changes are passed on to. */
+  private readonly wired: Record<number, ((high: boolean) => void)[]> = {};
   private readonly parts: NetPart[];
   private readonly devices: Device[] = [];
-  /** Each clock chip's speed, by the two nets it drives. */
-  private readonly clocks: Record<string, () => number> = {};
+  /** Each clock chip's speed, by its id, and which one drives each net. */
+  private readonly speeds: Record<string, () => number> = {};
+  private readonly clocks: Record<number, Ticks>;
+  /** How many of the nets inside parts are taken. */
+  private inside = 0;
   /** Currents first, then the voltage drops. */
   private readonly readers: (() => number)[] = [];
   private readonly currents: number;
@@ -646,6 +758,10 @@ export class Sim {
   /** Net voltages; x[0] is ground and stays 0. */
   private readonly x: Float64Array;
   private readonly rhs: Float64Array;
+  /** The nets something pushes current into, which is only some of them. */
+  private readonly fed: Uint16Array;
+  /** Room for `spread` to list the device currents that aren't zero. */
+  private readonly flowing: Uint16Array;
   private readonly v: Float64Array;
   /** `v` a step ago. */
   private readonly was: Float64Array;
@@ -667,6 +783,10 @@ export class Sim {
   private vin = 0;
   private meterTick = 0;
   private meterCount = 0;
+  /** Running totals, so that a frame is the average since the one before. */
+  private frames: Float64Array[] = [];
+  /** Readings to a frame, which lasts about 0.7 ms. */
+  private perFrame = 1;
   private sums: Float64Array;
   private squares: Float64Array;
   private lows: Float64Array;
@@ -676,9 +796,10 @@ export class Sim {
   constructor(netlist: Netlist, sampleRate: number, previous?: Sim, oversample = OVERSAMPLE) {
     this.shown = netlist.nets;
     this.parts = netlist.parts;
-    this.n = netlist.nets + netlist.parts.filter((p) => p.kind === "Q" && BJTS[p.model!]?.darlington).length;
+    this.n = netlist.nets + netlist.parts.filter((p) => (p.kind === "Q" && BJTS[p.model!]?.darlington) || CHIPS[p.model ?? ""]?.type === "compander").length;
+    this.clocks = clocksOf(netlist);
     this.dt = 1 / (sampleRate * oversample);
-    netlist.parts.forEach((p) => this.add(p, netlist));
+    netlist.parts.forEach((p) => this.add(p, netlist, previous));
     this.currents = this.readers.length;
     const drop = (p: NetPart, label: string, a: number, b: number) => {
       this.drops.push({ partId: p.id, label });
@@ -704,6 +825,8 @@ export class Sim {
     this.open = new Float64Array(this.ins.length);
     this.x = new Float64Array(this.n);
     this.rhs = new Float64Array(this.n);
+    this.fed = Uint16Array.from(new Set([...[...this.sources, ...this.guitars, ...this.storage, ...this.ports].flatMap(({ a, b }) => [a, b]), ...this.held.map((h) => h.net)].filter((net) => net !== 0)));
+    this.flowing = new Uint16Array(this.outs.length);
     this.v = new Float64Array(this.ins.length);
     this.was = new Float64Array(this.ins.length);
     this.next = new Float64Array(this.ins.length);
@@ -716,6 +839,7 @@ export class Sim {
     this.swaps = new Uint16Array(this.ins.length);
     this.slopes = this.devices.map((d) => new Float64Array(d.ins.length * d.outs.length));
     this.sums = new Float64Array(this.n + this.readers.length);
+    this.perFrame = Math.max(1, Math.round(FRAME / METER_EVERY / this.dt));
     this.squares = new Float64Array(this.sums.length);
     this.lows = new Float64Array(this.sums.length).fill(Infinity);
     this.highs = new Float64Array(this.sums.length).fill(-Infinity);
@@ -767,7 +891,12 @@ export class Sim {
     this.was.set(this.v);
   }
 
-  private add(p: NetPart, netlist: Netlist) {
+  /** What's wrong with an Arduino's sketch, by its id. */
+  private get faults(): Record<string, string> {
+    return Object.fromEntries(this.nanos.flatMap(({ id, nano }) => (nano.fault ? [[id, nano.fault]] : [])));
+  }
+
+  private add(p: NetPart, netlist: Netlist, previous?: Sim) {
     const value = p.value ?? 0;
     const [a, b, c] = p.nets;
     const probe = (label: string, read: () => number) => {
@@ -833,7 +962,7 @@ export class Sim {
         const m = BJTS[p.model!] ?? BJTS["2N5088"];
         store(b, a, m.cjc, false, true);
         if (!m.darlington) return device(bjt(p.id, p.nets, m));
-        const inside = this.shown + this.devices.filter((d) => d.key.endsWith(":2")).length;
+        const inside = this.shown + this.inside++;
         const at = this.devices.reduce((sum, o) => sum + o.outs.length, 0);
         this.devices.push(bjt(p.id, [a, b, inside], m), bjt(`${p.id}:2`, [a, inside, c], m));
         probe("collector", () => this.i[at] + this.i[at + 2]);
@@ -863,15 +992,16 @@ export class Sim {
         return device(opamp(`${p.id}b`, "output B", [n[4], n[5], n[6], n[7], n[3]], m, this.dt, volts));
       }
       case "PT":
-        return this.chip(p, netlist, device);
+      case "ARD":
+        return this.chip(p, netlist, device, previous);
       case "OPTO":
         return device(opto(p.id, p.nets));
     }
   }
 
-  private chip(p: NetPart, netlist: Netlist, device: (d: Device) => void) {
+  private chip(p: NetPart, netlist: Netlist, device: (d: Device) => void, previous?: Sim) {
     const n = p.nets;
-    const { type, line, follower: follows, plus, minus } = CHIPS[p.model!];
+    const { type, lines, paths, follower: follows, plus, minus } = CHIPS[p.model!];
     const volts = (net: number) => this.x[net];
     if (type === "ota") {
       device(ota(p.id, [n[2], n[1], follows ? n[0] : n[5], n[4], n[6], n[3]], volts));
@@ -879,6 +1009,12 @@ export class Sim {
       return;
     }
     const supply = () => volts(n[plus]) - volts(n[minus]);
+    if (type === "digipot") {
+      const { device: pot, hear } = digipot(p.id, [n[4], n[5], n[6]], CHIPS[p.model!].ohms!);
+      (["select", "clock", "data"] as const).forEach((pin, i) => (this.wired[n[i]] ??= []).push((high) => supply() > 2.5 && hear(pin, high)));
+      return device(pot);
+    }
+    if (type === "nano") return this.nano(p, netlist, previous);
     const hold = (pin: number, ohms: number, level: () => number) => this.held.push({ net: n[pin], g: 1 / ohms, volts: () => volts(n[minus]) + level() });
     if (type === "clock") {
       const { cap, bothWays, falling, lift } = timing(p, netlist);
@@ -888,7 +1024,7 @@ export class Sim {
       hold(5, 200, supply);
       hold(6, 100, () => supply() / 2);
       hold(7, 200, () => (supply() * 14) / 15);
-      this.clocks[`${n[1]},${n[3]}`] = () => {
+      this.speeds[p.id] = () => {
         const far = cap ? cap.nets[cap.nets[0] === n[6] ? 1 : 0] : 0;
         const now: Timing = {
           supply: supply(),
@@ -925,17 +1061,112 @@ export class Sim {
       this.held.push({ net: n[11], g: 1 / 100, volts: () => echo.out });
       return;
     }
-    const { stages, input, outs } = line!;
-    const delay: Delay = {
-      id: p.id,
-      buckets: new Buckets(stages / 2, stages > 1024 ? 1 << 17 : 1 << 14),
-      input: () => volts(n[0]) + (supply() < 3 ? 0 : squash(volts(n[input]) - volts(n[0]), supply())),
-      rate: () => (this.clocks[`${n[1]},${n[5]}`] ?? this.clocks[`${n[5]},${n[1]}`])?.() ?? 0,
-      out: 0,
-    };
-    this.delays.push(delay);
-    // Its output transistors can only pull up, but the resistor to ground they always have does the rest.
-    for (const pin of outs) this.held.push({ net: n[pin], g: 1 / 1e3, volts: () => delay.out });
+    if (type === "comparator") {
+      const farads = rampOf(p, netlist).reduce((sum, c) => sum + (c.value ?? 0), 0);
+      if (!farads) return;
+      // Held halfway up its ramp, to measure what's filling it; its output is off nearly all the time.
+      const top = () => volts(n[1]) - volts(n[minus]);
+      const half = () => Math.max(EMPTY, (top() + EMPTY) / 2);
+      hold(2, 100, half);
+      hold(6, 200, supply);
+      this.speeds[p.id] = () => (supply() < 3 ? 0 : rampRate(farads, (volts(n[2]) - volts(n[minus]) - half()) / 100, top()));
+      return;
+    }
+    if (type === "divider" || type === "inverter") {
+      // A clock averages half the supply. Otherwise a flip-flop stays put, and an inverter does its job.
+      for (const [[from], outs] of paths!)
+        outs.forEach((pin, i) => hold(pin, 200, () => (this.clocks[n[pin]] ? supply() / 2 : (type === "divider" ? i === 1 : volts(n[from]) - volts(n[minus]) < supply() / 2) ? supply() : 0)));
+      return;
+    }
+    if (type === "switch") {
+      const high = (pin: number) => volts(n[pin]) - volts(n[minus]) > supply() / 2;
+      const used = (pin: number) => netlist.parts.some((o) => o !== p && o.nets.includes(n[pin]));
+      paths!.forEach(([[x, y], [common]], i) => used(common) && (used(x) || used(y)) && device(analogSwitch(`${p.id}${"abc"[i]}`, "ABC"[i], [n[x], n[y], n[common]], () => (supply() < 2 || high(5) ? -1 : Number(high(10 - i))))));
+      return;
+    }
+    if (type === "compander") {
+      const reference = this.shown + this.inside++;
+      const amp: Opamp = { about: "", dual: true, low: 1, high: 1, gbw: 1, slew: 0.5 };
+      const joined = (a: number, b: number, ohms: number) => this.conductances.push({ a, b, g: 1 / ohms });
+      this.held.push({ net: reference, g: 1, volts: () => (supply() < 3 ? 0 : volts(n[minus]) + 1.8) });
+      for (const pin of [7, 8]) hold(pin, 10e3, () => 1.8);
+      [[0, 1, 2, 4, 5, 6], [15, 14, 13, 11, 10, 9]].forEach((pins, i) => {
+        const [cap, detector, cell, inverting, twenty, out] = pins.map((pin) => n[pin]);
+        joined(detector, reference, 10e3);
+        joined(cell, reference, 20e3);
+        joined(twenty, inverting, 20e3);
+        joined(inverting, n[minus], 30e3);
+        // What flows into the detector, turned one way and averaged by the capacitor across a 10 kΩ inside. Never quite nothing.
+        this.held.push({ net: cap, g: 1 / 10e3, volts: () => volts(n[minus]) + Math.hypot(volts(detector) - volts(reference), 3e-4) });
+        device(gainCell(`${p.id}${"ab"[i]}g`, [cell, reference], inverting, () => volts(cap) - volts(n[minus])));
+        device(opamp(`${p.id}${"ab"[i]}`, `output ${i + 1}`, [reference, inverting, out, n[plus], n[minus]], amp, this.dt, volts));
+      });
+      return;
+    }
+    lines!.forEach((line, i) => {
+      const [a, b] = line.clocks.map((pin) => n[pin]);
+      const ticks = a !== b && this.clocks[a]?.from === this.clocks[b]?.from ? this.clocks[a] : undefined;
+      const delay: Delay = {
+        id: i ? `${p.id}:${i + 1}` : p.id,
+        buckets: new Buckets(line.stages / 2, line.stages > 1024 ? 1 << 17 : 1 << 14),
+        input: () => volts(n[minus]) + (supply() < 3 ? 0 : squash(volts(n[line.input]) - volts(n[minus]), supply(), line)),
+        rate: () => (ticks ? this.speeds[ticks.from.id]() / ticks.slower : 0),
+        out: 0,
+      };
+      this.delays.push(delay);
+      // Its output transistors can only pull up, but the resistor to ground they always have does the rest. An unused one goes to the supply.
+      for (const pin of line.outs) if (n[pin] !== n[plus]) this.held.push({ net: n[pin], g: 1 / 1e3, volts: () => delay.out });
+    });
+  }
+
+  /** An Arduino. The one before carries on where it was, unless its sketch has changed. */
+  // shortcut: what its pins give comes from nowhere, not from VIN, so battery current leaves it out. A real one takes about 20 mA more.
+  private nano(p: NetPart, netlist: Netlist, previous?: Sim) {
+    const n = p.nets;
+    const code = p.code ?? STARTER;
+    const old = previous?.nanos.find((o) => o.id === p.id && o.nano.code === code);
+    const nano = old?.nano ?? new Nano(code);
+    const used = (pin: number) => netlist.parts.some((o) => o !== p && o.nets.includes(n[pin]));
+    const volts = (net: number) => this.x[net];
+    const [five, ground, vin] = [n[26], n[28], n[29]];
+    this.conductances.push({ a: n[3], b: ground, g: 1 / 0.1 });
+    // Its regulator needs about a volt to work with.
+    if (used(29)) this.held.push({ net: five, g: 1 / 0.5, volts: () => volts(ground) + Math.min(5, Math.max(0, volts(vin) - volts(ground) - 1)) });
+    const supply = () => volts(five) - volts(ground);
+    if (used(16)) this.held.push({ net: n[16], g: 1, volts: () => volts(ground) + Math.min(3.3, supply()) });
+    // Pins 1 and 2 are D1 and D0, 5 to 16 are D2 to D13, and 19 to 26 are A0 to A7.
+    const places = [[1, 0], [0, 1], ...Array.from({ length: 12 }, (_, i) => [i + 4, i + 2]), ...Array.from({ length: 8 }, (_, i) => [i + 18, i + 14])];
+    const pins = places.filter(([leg]) => used(leg)).map(([leg, pin]) => {
+      const held: Held = { net: n[leg], g: 0, volts: () => volts(ground) + supply() * (nano.modes[pin] === 1 ? nano.levels[pin] : 1) };
+      this.held.push(held);
+      const label = CHIPS[p.model!].pins[leg][0];
+      this.probes.push({ partId: p.id, label });
+      this.readers.push(() => held.g * (held.volts() - volts(held.net)));
+      return { pin, net: n[leg], held };
+    });
+    nano.onWrite = (pin, high) => pins.forEach((o) => o.pin === pin && this.wired[o.net]?.forEach((tell) => tell(high)));
+    this.nanos.push({ id: p.id, nano, pins, supply, ground, changes: -1 });
+    this.modes();
+  }
+
+  /** Sets how firmly each Arduino pin holds on, going by its mode. Whether any changed. */
+  private modes(): boolean {
+    const changed = this.nanos.filter((o) => o.changes !== o.nano.changes);
+    changed.forEach((o) => {
+      o.changes = o.nano.changes;
+      // About 40 Ω when driving, and 35 kΩ pulled up.
+      o.pins.forEach(({ pin, held }) => (held.g = [0, 1 / 40, 1 / 35e3][o.nano.modes[pin]]));
+    });
+    return changed.length > 0;
+  }
+
+  /** Lets the Arduinos' sketches catch up with the circuit. */
+  private think(seconds: number) {
+    for (const { nano, pins, supply, ground } of this.nanos) {
+      const whole = supply();
+      for (const { pin, net } of pins) nano.volts[pin] = whole > 0 ? (this.x[net] - this.x[ground]) / whole : 0;
+      nano.step(seconds, whole);
+    }
   }
 
   /** `dc`: capacitors open, inductors shorted (the resting state). */
@@ -968,14 +1199,14 @@ export class Sim {
     for (let r = 1; r < n; r++) for (let c = 1; c < n; c++) inverse[r * n + c] = small[(r - 1) * m + c - 1];
     const q = this.outs.length;
     const w = new Float64Array(n * q);
-    for (let r = 0; r < n; r++) this.outs.forEach(([a, b], j) => (w[r * q + j] = inverse[r * n + b] - inverse[r * n + a]));
+    for (let r = 0; r < n; r++) this.outs.forEach(([a, b], j) => (w[j * n + r] = inverse[r * n + b] - inverse[r * n + a]));
     const k = new Float64Array(this.ins.length * q);
     this.ins.forEach(([a, b], r) => {
-      for (let j = 0; j < q; j++) k[j * this.ins.length + r] = w[a * q + j] - w[b * q + j];
+      for (let j = 0; j < q; j++) k[j * this.ins.length + r] = w[j * n + a] - w[j * n + b];
     });
     const pick = new Float64Array(this.ins.length * n);
     this.ins.forEach(([a, b], r) => {
-      for (let c = 0; c < n; c++) pick[r * n + c] = inverse[a * n + c] - inverse[b * n + c];
+      for (let c = 0; c < n; c++) pick[c * this.ins.length + r] = inverse[a * n + c] - inverse[b * n + c];
     });
     return { inverse, pick, w, k };
   }
@@ -987,26 +1218,19 @@ export class Sim {
 
   /** Port voltages from the currents pushed in (this.rhs), before the devices have their say. */
   private drive(sys: System) {
-    const { n, rhs, open } = this;
-    open.fill(0);
-    for (let c = 1; c < n; c++) {
-      const current = rhs[c];
-      // Many nets have nothing pushed in.
-      if (current !== 0) for (let r = 0, at = c; r < open.length; r++, at += n) open[r] += sys.pick[at] * current;
-    }
+    this.open.fill(0);
+    addRows(this.open, sys.pick, this.fed, this.fed.length, this.rhs);
   }
 
   /** Every net's voltage, from the currents pushed in and the device currents found by `solve`. */
   private spread(sys: System) {
-    const { n, x, rhs, i } = this;
-    const q = i.length;
+    const { x, rhs, i, flowing } = this;
     x.fill(0);
-    for (let c = 1; c < n; c++) {
-      const current = rhs[c];
-      // The matrix is symmetric, so its rows serve as columns.
-      if (current !== 0) for (let r = 1, at = c * n + 1; r < n; r++, at++) x[r] += sys.inverse[at] * current;
-    }
-    for (let r = 1; r < n; r++) for (let j = 0; j < q; j++) x[r] += sys.w[r * q + j] * i[j];
+    // The matrix is symmetric, so its rows serve as columns.
+    addRows(x, sys.inverse, this.fed, this.fed.length, rhs);
+    let count = 0;
+    for (let j = 0; j < i.length; j++) if (i[j] !== 0) flowing[count++] = j;
+    addRows(x, sys.w, flowing, count, i);
   }
 
   /** Newton's method: finds the device currents, starting from the last ones. `slack` loosens how exactly. */
@@ -1117,7 +1341,7 @@ export class Sim {
 
   /** Finds the resting point: the battery is turned up in steps so Newton always starts close. */
   private settle() {
-    const sys = this.reduce(true);
+    let sys = this.reduce(true);
     // One that feeds itself has no resting point at full gain, as it swings to one side; keep it halfway instead.
     const latched = this.latches(sys);
     this.devices.forEach((d, e) => d.amp && ((d.amp.still = true), (d.amp.latching = latched[e])));
@@ -1133,7 +1357,11 @@ export class Sim {
       this.remember(1);
       this.spread(sys);
       for (const d of this.delays) d.out = d.input();
+      // One round of PWM at a time, so its average is what shows.
+      if (n > 20) this.think(1 / 490.2);
+      if (this.modes()) sys = this.reduce(true);
     }
+    if (this.nanos.length) this.system = this.reduce(false);
     for (const d of this.delays) d.buckets.fill(d.out);
     const playing = this.latches(this.system);
     this.devices.forEach((d, e) => d.amp && ((d.amp.still = false), (d.amp.latching = playing[e])));
@@ -1180,7 +1408,7 @@ export class Sim {
     const q = i.length;
     let volts = 0;
     for (let c = 1; c < n; c++) volts += (inverse[p.a * n + c] - inverse[p.b * n + c]) * rhs[c];
-    for (let j = 0; j < q; j++) volts += (w[p.a * q + j] - w[p.b * q + j]) * i[j];
+    for (let j = 0; j < q; j++) volts += (w[j * n + p.a] - w[j * n + p.b]) * i[j];
     return 2 * volts - p.used;
   }
 
@@ -1196,7 +1424,7 @@ export class Sim {
    * answered. `slack` above 1: a rough one that will be.
    */
   attempt(vin: number, slack = 1): boolean {
-    const { n, open, system } = this;
+    const { open, system } = this;
     if (!this.driven) {
       this.driven = true;
       this.vin = vin;
@@ -1220,7 +1448,7 @@ export class Sim {
         const change = (p.wave - p.used) / p.ohms;
         p.used = p.wave;
         this.push(p.a, p.b, change);
-        for (let r = 0; r < open.length; r++) open[r] += (system.pick[r * n + p.a] - system.pick[r * n + p.b]) * change;
+        for (let r = 0; r < open.length; r++) open[r] += (system.pick[p.a * open.length + r] - system.pick[p.b * open.length + r]) * change;
       }
     }
     return this.solve(system, MAX_ITERATIONS, slack);
@@ -1241,6 +1469,11 @@ export class Sim {
       s.h1 = s.inductor ? s.i : v;
     }
     this.remember(this.dt);
+    if (this.nanos.length) {
+      this.think(this.dt);
+      // shortcut: works the whole circuit out again, so a sketch that keeps changing pinMode is slow; give those pins devices of their own if one needs to.
+      if (this.modes()) this.recable();
+    }
     for (const d of this.delays) d.out = d.buckets.step(d.input(), d.rate() * this.dt);
     if (++this.meterTick === METER_EVERY) {
       this.meterTick = 0;
@@ -1252,6 +1485,7 @@ export class Sim {
         if (y < this.lows[j]) this.lows[j] = y;
         if (y > this.highs[j]) this.highs[j] = y;
       }
+      if (this.meterCount % this.perFrame === 0) this.frames.push(this.sums.slice());
     }
   }
 
@@ -1276,17 +1510,22 @@ export class Sim {
       const dc = sum / count;
       return { dc, rms: Math.sqrt(Math.max(0, this.squares[j] / count - dc * dc)), lo: this.lows[j], hi: this.highs[j] };
     });
+    const { frames, perFrame } = this;
+    this.frames = [];
+    const seen = (j: number) => Float32Array.from(frames, (total, f) => (total[j] - (f ? frames[f - 1][j] : 0)) / perFrame);
+    const range = (from: number, count: number) => Array.from({ length: count }, (_, i) => seen(from + i));
+    const film = frames.length > 1 && { nets: range(0, this.shown), currents: range(this.n, this.currents), seconds: frames.length * perFrame * METER_EVERY * this.dt };
     this.sums.fill(0);
     this.squares.fill(0);
     this.lows.fill(Infinity);
     this.highs.fill(-Infinity);
     this.meterCount = 0;
-    return this.sorted(all);
+    return { ...this.sorted(all), ...(film && { film }) };
   }
 
   private sorted(all: Reading[]): Readings {
     const drops = this.n + this.currents;
-    return { nets: all.slice(0, this.shown), currents: all.slice(this.n, drops), across: all.slice(drops) };
+    return { nets: all.slice(0, this.shown), currents: all.slice(this.n, drops), across: all.slice(drops), ...(this.nanos.some(({ nano }) => nano.fault) && { faults: this.faults }) };
   }
 
   /** The circuit at rest, and the resistance each net shows to ground (what you'd get by nudging it). */
@@ -1301,7 +1540,6 @@ export class Sim {
   private nudged(sys: System, net: number): number {
     if (net === 0) return 0;
     const m = this.ins.length;
-    const q = this.outs.length;
     const { n } = this;
     const dv = Float64Array.from(this.ins, ([a, b]) => sys.inverse[a * n + net] - sys.inverse[b * n + net]);
     const jac = new Float64Array(m * m);
@@ -1311,7 +1549,7 @@ export class Sim {
     });
     solveInPlace(jac, dv, m);
     let v = sys.inverse[net * n + net];
-    this.eachSlope((o, c, slope) => (v += sys.w[net * q + o] * slope * dv[c]));
+    this.eachSlope((o, c, slope) => (v += sys.w[o * n + net] * slope * dv[c]));
     return v;
   }
 

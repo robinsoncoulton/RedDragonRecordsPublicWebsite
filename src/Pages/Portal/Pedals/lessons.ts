@@ -3,6 +3,7 @@
 
 import { Lesson, Level, part, sum, wire } from "./lesson";
 import { PLAYED } from "./mark";
+import { AMPS, BUILDS, CLIPPERS, DRIVES, ONES, VOLUMES } from "./builds";
 import { MODULATION } from "./modulation";
 import type { Part } from "./parts";
 
@@ -81,8 +82,8 @@ export const LEVELS: Level[] = [
           { text: "A wire", put: [wire("W2", "a12 t-12")], because: "That joins the signal straight to ground. Silence: it's what a tuner pedal does when it mutes." },
         ],
         sums: [
-          sum("divider", { top: 17e3, bottom: 100e3 }, "Top is R1 (10 kΩ) plus the pickup's own 7 kΩ. Try each resistor as the bottom."),
-          sum("reactance", { f: 100, C: 10e-9 }, "For the capacitor: what bass meets. Change f to 5k to see what treble meets."),
+          sum("divider", { top: 17e3, bottom: 100e3 }, "Top is R1 (10 kΩ) plus the pickup's own 7 kΩ. Try each resistor as the bottom.", { top: "IN1 R1", bottom: "R2" }),
+          sum("reactance", { f: 100, C: 10e-9 }, "For the capacitor: what bass meets. Change f to 5k to see what treble meets.", { C: "C1" }),
         ],
         why: "Two resistors make a voltage divider: out = in × R2 ÷ (R1 + R2). Halving the voltage is −6 dB. Always count what's hidden at the ends: the pickup's own resistance is part of R1, and the next pedal's input sits beside R2.",
         hear: "Click R2 and slide its value. Volume follows the ratio of the two resistors, not their size.",
@@ -103,7 +104,7 @@ export const LEVELS: Level[] = [
         ],
         answer: [part("VR1", "POT", 250e3, "a10 a11 a12", { name: "Volume", model: "A (audio)", pos: 0.8 }), wire("W1", "e5 e12"), wire("W2", "e11 e20"), wire("W3", "b10 t-10")],
         sums: [
-          sum("divider", { top: 7e3, bottom: 250e3 }, "Knob right up: the pickup's 7 kΩ is the top and the whole pot is the bottom. Try a 10 kΩ pot. Right down, the bottom is a plain joint to ground, so nothing is left."),
+          sum("divider", { top: 7e3, bottom: 250e3 }, "Knob right up: the pickup's 7 kΩ is the top and the whole pot is the bottom. Try a 10 kΩ pot. Right down, the bottom is a plain joint to ground, so nothing is left.", { top: "IN1", bottom: "VR1" }),
         ],
         why: "Swap lugs 1 and 3 and it works backwards. Too small a pot (say 10 kΩ) loads the pickup's 7 kΩ and is quieter even when full up. An audio taper feels even because your ear hears ratios, not volts.",
         hear: "Change the pot between A (audio) and B (linear) and sweep it. Linear does almost everything in the first quarter turn.",
@@ -124,7 +125,7 @@ export const LEVELS: Level[] = [
           { text: "A wire", put: [wire("W2", "c5 c12")], because: "That passes everything, mud included." },
         ],
         sums: [
-          sum("cutoff", { R: 100e3, C: 100e-9 }, "R is R1. Try each capacitor: the low E string is 82 Hz."),
+          sum("cutoff", { R: 100e3, C: 100e-9 }, "R is R1. Try each capacitor: the low E string is 82 Hz.", { R: "R1", C: "C1" }),
         ],
         why: "A capacitor's opposition to signal is 1 ÷ (2π × f × C): halve the frequency and it doubles. In series it's a bass cut (a high-pass filter); to ground it's a treble cut.",
         hear: "Play low strings, then slide C1 from 1 nF to 100 nF. Watch the bass end of the graph under Monitor, Frequency response.",
@@ -145,7 +146,7 @@ export const LEVELS: Level[] = [
         ],
         answer: [part("C1", "C", 3.3e-9, "c5 c12"), part("R1", "R", 100e3, "a12 t-12"), wire("W1", "e12 e20")],
         sums: [
-          sum("cutoff", { R: 100e3, C: 3.3e-9 }, "These are your two parts. Below this frequency the lows fall away, 6 dB for every octave."),
+          sum("cutoff", { R: 100e3, C: 3.3e-9 }, "These are your two parts. Below this frequency the lows fall away, 6 dB for every octave.", { R: "R1", C: "C1" }),
         ],
         why: "Only R × C matters for the frequency: 10 kΩ with 33 nF cuts at the same place, but 10 kΩ would load the pickup and lose volume. That's why pedals use big resistors and small capacitors near the input.",
         hear: "Try a palm mute with it and with Bypass on.",
@@ -163,7 +164,7 @@ export const LEVELS: Level[] = [
           { text: "C1 to 22 nF", put: [part("C1", "C", 22e-9, "a12 t-12")], right: true, because: "Twice the capacitance, half the frequency." },
         ],
         sums: [
-          sum("cutoff", { R: 17e3, C: 10e-9 }, "R is R1 plus the pickup's 7 kΩ. This is the circuit as it stands; try each change."),
+          sum("cutoff", { R: 17e3, C: 10e-9 }, "R is R1 plus the pickup's 7 kΩ. This is the circuit as it stands; try each change.", { R: "IN1 R1", C: "C1" }),
         ],
         why: "An octave is a factor of two, so doubling or halving R or C moves a filter by exactly one octave. That's a quick way to tweak a pedal by ear without doing the sum.",
         hear: "Slide C1 one stock value at a time: each step is about a quarter of an octave.",
@@ -185,7 +186,7 @@ export const LEVELS: Level[] = [
         ],
         answer: [part("VR1", "POT", 250e3, "a10 a11 a12", { name: "Tone", model: "A (audio)", pos: 0.5 }), wire("W1", "e5 e20"), wire("W2", "d5 e11"), part("C1", "C", 22e-9, "c10 t-10")],
         sums: [
-          sum("cutoff", { R: 7e3, C: 22e-9 }, "Knob down: the pickup's 7 kΩ against the capacitor. Everything above this gets darker."),
+          sum("cutoff", { R: 7e3, C: 22e-9 }, "Knob down: the pickup's 7 kΩ against the capacitor. Everything above this gets darker.", { R: "IN1", C: "C1" }),
         ],
         why: "Turned up, 250 kΩ stands between the signal and the capacitor, so it hardly matters. Turned down, the capacitor works against the pickup's 7 kΩ. There's no separate resistor because the guitar already is one.",
         hear: "Turn it to zero and roll in a fuzz from the Workshop: that's the woman tone.",
@@ -203,11 +204,12 @@ export const LEVELS: Level[] = [
           { text: "Plug it into a 1 MΩ input instead", put: [AMP], right: true, because: "Now the divider is 107 kΩ against 1 MΩ, so nearly all the voltage arrives." },
         ],
         sums: [
-          sum("divider", { top: 107e3, bottom: 10e3 }, "Top is R1 plus the pickup's 7 kΩ. Bottom is the input of the next pedal."),
+          sum("divider", { top: 107e3, bottom: 10e3 }, "Top is R1 plus the pickup's 7 kΩ. Bottom is the input of the next pedal.", { top: "IN1 R1", bottom: "OUT1" }),
         ],
         why: "Every connection is a divider: the output impedance of one thing against the input impedance of the next. You want low into high, roughly 1 to 10 or better. When you can't choose the next pedal, you add a buffer: same volume, but a low output impedance.",
         hear: "Under Monitor, Frequency response, the figures below the graph show the input and output impedance of anything you build.",
       },
+      ...VOLUMES,
     ],
   },
   {
@@ -228,7 +230,7 @@ export const LEVELS: Level[] = [
           { text: "Silence", because: "The diodes only join the signal to ground once they conduct, and at 0.3 V they barely do." },
         ],
         sums: [
-          sum("peak", { guitar: 0.3, gain: 1 }, "Nothing here amplifies, so the gain is 1. Silicon needs about 0.6 V."),
+          sum("peak", { guitar: 0.3, gain: 1 }, "Nothing here amplifies, so the gain is 1. Silicon needs about 0.6 V.", { guitar: "IN1", peak: "D1 D2" }),
         ],
         why: "A diode clipper needs a signal bigger than its turn-on voltage. That's why nearly every drive pedal is an amplifier first and a clipper second, and why the Gain knob changes the distortion rather than the volume.",
         hear: "In the guitar menu, push the guitar level to 1000 mV. Now they clip.",
@@ -245,7 +247,7 @@ export const LEVELS: Level[] = [
           { text: "Germanium (1N34A)", put: [part("D1", "D", GERMANIUM, "b12 t-11"), part("D2", "D", GERMANIUM, "t-14 d12")], right: true, because: "Germanium starts conducting gradually from about 0.1–0.3 V, so guitar peaks get rounded off." },
         ],
         sums: [
-          sum("peak", { guitar: 0.3, gain: 1 }, "Rough turn-on voltages: germanium 0.1–0.3 V, silicon 0.6 V, red LED 1.7 V."),
+          sum("peak", { guitar: 0.3, gain: 1 }, "Rough turn-on voltages: germanium 0.1–0.3 V, silicon 0.6 V, red LED 1.7 V.", { guitar: "IN1", peak: "D1 D2" }),
         ],
         why: "The turn-on voltage decides two things: how much signal you need before it distorts, and how loud the result is, since the wave can't get much bigger than the diode allows. Germanium clips early but comes out quiet; LEDs clip late and loud.",
         hear: "Open Monitor, Clipping curve. The straight line bends over at the ends.",
@@ -267,8 +269,8 @@ export const LEVELS: Level[] = [
         ],
         answer: [CLIP_R, CLIP_UP, CLIP_DOWN, LINK],
         sums: [
-          sum("opamp", { feedback: 47e3, ground: 10e3 }, "The stage already on the board: R4 and R5."),
-          sum("peak", { guitar: 0.3, gain: 5.7 }, "What reaches column 14. Silicon diodes stop it at about 0.6 V."),
+          sum("opamp", { feedback: 47e3, ground: 10e3 }, "The stage already on the board: R4 and R5.", { feedback: "R4", ground: "R5" }),
+          sum("peak", { guitar: 0.3, gain: 5.7 }, "What reaches column 14. Silicon diodes stop it at about 0.6 V.", { guitar: "IN1", gain: "R4 R5", peak: "D1 D2" }),
         ],
         why: "This is the back half of a RAT or a Distortion+. The resistor and the diodes make a divider whose lower half collapses above 0.6 V, so the peaks come out flat. Flat tops mean strong odd harmonics: hard, buzzy, cutting.",
         hear: "Watch the Scope while you play: the output's tops go square and stay the same height however hard you pick.",
@@ -285,7 +287,7 @@ export const LEVELS: Level[] = [
           { text: "1N4001 power diodes", put: [part("D1", "D", "1N4001", "b19 t-18"), part("D2", "D", "1N4001", "t-21 d19")], because: "Also silicon, so they clip at nearly the same voltage. Few people could hear the difference." },
         ],
         sums: [
-          sum("peak", { guitar: 0.3, gain: 5.7 }, "How far over each diode does it go? Germanium 0.1–0.3 V, silicon 0.6 V, red LED 1.7 V."),
+          sum("peak", { guitar: 0.3, gain: 5.7 }, "How far over each diode does it go? Germanium 0.1–0.3 V, silicon 0.6 V, red LED 1.7 V.", { guitar: "IN1", gain: "R4 R5", peak: "D1 D2" }),
         ],
         why: "You can lower clipping from either side: raise the ceiling (LEDs, or two diodes in series), or push into it less (lower gain). Both give a more open sound, but the first is louder and the second quieter.",
         hear: "Try each option while playing and match the volume by ear. Louder always sounds better at first, so be suspicious.",
@@ -308,11 +310,12 @@ export const LEVELS: Level[] = [
         answer: [part("C5", "C", 47e-9, "a19 t-19")],
         find: { C5: 1e-9 },
         sums: [
-          sum("cutoff", { R: 2.2e3, f: 1500 }, "R is R6, already in the signal's way. Aim for about 1.5 kHz."),
+          sum("cutoff", { R: 2.2e3, f: 1500 }, "R is R6, already in the signal's way. Aim for about 1.5 kHz.", { R: "R6", C: "C5" }),
         ],
         why: "Filtering after the clipping removes harmonics it created. Filtering before it changes which notes distort. Most pedals do both: bass cut before, treble cut after.",
         hear: "Slide the capacitor from 10 nF to 100 nF. That's the RAT's Filter knob, one setting at a time.",
       },
+      ...CLIPPERS,
     ],
   },
   {
@@ -330,7 +333,7 @@ export const LEVELS: Level[] = [
           { text: "It gets louder", because: "Less in the way sounds like more signal, but the transistor has lost the steady voltage it needs to work." },
         ],
         sums: [
-          sum("bias", { supply: 9, top: 680e3, bottom: 100e3 }, "R1 is the top and R2 the bottom: the voltage the base should have. With a wire for C1, what else now joins the base to ground?"),
+          sum("bias", { supply: 9, top: 680e3, bottom: 100e3 }, "R1 is the top and R2 the bottom: the voltage the base should have. With a wire for C1, what else now joins the base to ground?", { supply: "BAT1", top: "R1", bottom: "R2", join: "Q1" }),
         ],
         why: "A coupling capacitor passes the wobble (your signal) and blocks the steady part (the bias). Each stage can then sit at the voltage it needs, whatever is connected to it. Hover over Q1's legs to see the voltages.",
         hear: "Click W1, delete it, and put a 100 nF capacitor in the same holes.",
@@ -352,8 +355,8 @@ export const LEVELS: Level[] = [
         answer: [part("R1", "R", 680e3, "b9 t+9")],
         find: { R1: 10e3 },
         sums: [
-          sum("ohm", { volts: 4.5, ohms: 10e3 }, "To rest halfway, R3 needs 4.5 V across it. The same current through R4 (1 kΩ) lifts the emitter 0.45 V."),
-          sum("bias", { supply: 9, bottom: 100e3, join: 1.1 }, "The base sits about 0.65 V above the emitter, so 1.1 V. Bottom is R2."),
+          sum("ohm", { volts: 4.5, ohms: 10e3 }, "To rest halfway, R3 needs 4.5 V across it. The same current through R4 (1 kΩ) lifts the emitter 0.45 V.", { volts: "R3", ohms: "R3", current: "R3 R4" }),
+          sum("bias", { supply: 9, bottom: 100e3, join: 1.1 }, "The base sits about 0.65 V above the emitter, so 1.1 V. Bottom is R2.", { supply: "BAT1", top: "R1", bottom: "R2", join: "Q1" }),
         ],
         why: "Bias is where the wave rests. Too low and the collector sits at 9 V with no room to go up; too high and it's stuck near ground. Off-centre bias clips one side first, which is a fault in a clean boost and the whole character of a fuzz.",
         hear: "Slide R1 up and down while playing. The spluttery, gated sound at the extremes is a starved fuzz.",
@@ -373,8 +376,8 @@ export const LEVELS: Level[] = [
           { text: "A 22 µF capacitor", put: [part("C3", "C", 22e-6, "b8 t-7")], right: true, because: "Steady current still goes through R4, so the bias holds. The signal takes the easy way through the capacitor, as if R4 weren't there." },
         ],
         sums: [
-          sum("transistor", { collector: 10e3, emitter: 1e3 }, "R3 and R4. For signal, whatever sits across R4 takes its place if it's much smaller."),
-          sum("reactance", { f: 200, C: 1e-6 }, "Try each capacitor. It has to look small beside R4's 1 kΩ, even for low notes."),
+          sum("transistor", { collector: 10e3, emitter: 1e3 }, "R3 and R4. For signal, whatever sits across R4 takes its place if it's much smaller.", { collector: "R3", emitter: "R4" }),
+          sum("reactance", { f: 200, C: 1e-6 }, "Try each capacitor. It has to look small beside R4's 1 kΩ, even for low notes.", { C: "C3" }),
         ],
         why: "The gain is roughly the collector resistor ÷ whatever the signal meets at the emitter. Remove R4 for signal and only the transistor's own 50–60 Ω is left. The price is more distortion and a gain that varies with the transistor. A pot in series with the capacitor makes a Gain knob: the Fuzz Face does just that.",
         hear: "Try the 100 nF one again: that's a presence boost, not a mistake, if you want it.",
@@ -394,7 +397,7 @@ export const LEVELS: Level[] = [
           { text: "R4 from 1 kΩ to 4.7 kΩ", put: [part("R4", "R", 4.7e3, "a8 t-8")], because: "That lowers the gain at every frequency, and shifts the bias." },
         ],
         sums: [
-          sum("cutoff", { R: 77e3, C: 100e-9 }, "R is the transistor's input (about 70 kΩ here) plus the pickup's 7 kΩ. C is C1."),
+          sum("cutoff", { R: 77e3, C: 100e-9 }, "R is the transistor's input (about 70 kΩ here) plus the pickup's 7 kΩ. C is C1.", { R: "IN1 Q1", C: "C1" }),
         ],
         why: "The Dallas Rangemaster is one transistor with a 5 nF input capacitor. The same bass-cut filter you built in level 1 is hiding here: C1 is the capacitor and the transistor itself is the resistor.",
         hear: "Open the Vox Treble Booster in the Workshop afterwards. You should recognise every part.",
@@ -416,12 +419,13 @@ export const LEVELS: Level[] = [
         ],
         answer: without(BOOSTER, "BAT1", "IN1", "OUT1"),
         sums: [
-          sum("transistor", { collector: 10e3, emitter: 1e3 }, "15 dB is about 5.6 times, so this is plenty."),
-          sum("bias", { supply: 9, top: 680e3, bottom: 100e3 }, "The base's two resistors. It needs about 1.1 V."),
+          sum("transistor", { collector: 10e3, emitter: 1e3 }, "15 dB is about 5.6 times, so this is plenty.", { collector: "R3", emitter: "R4" }),
+          sum("bias", { supply: 9, top: 680e3, bottom: 100e3 }, "The base's two resistors. It needs about 1.1 V.", { supply: "BAT1", top: "R1", bottom: "R2", join: "Q1" }),
         ],
         why: "This is the common-emitter stage, and it's everywhere: four of them in a row make a Big Muff. It also turns the wave upside down, which you can see on the scope and can't hear.",
         hear: "Save it with Save to my pedals, then add it before a RAT in the Workshop's pedalboard.",
       },
+      ...ONES,
     ],
   },
   {
@@ -440,7 +444,7 @@ export const LEVELS: Level[] = [
           { text: "A wire", put: [wire("W6", "c10 g9")], because: "Gain of 1. That's a buffer: no louder, but able to drive anything." },
         ],
         sums: [
-          sum("opamp", { feedback: 47e3, ground: 10e3 }, "Feedback is R4 and ground is R5. Try each option for R4."),
+          sum("opamp", { feedback: 47e3, ground: 10e3 }, "Feedback is R4 and ground is R5. Try each option for R4.", { feedback: "R4", ground: "R5" }),
         ],
         why: "The op-amp moves its output until its two inputs match. If only 1/11 of the output is fed back, the output has to be 11 times the input. The gain depends on two resistors, not on the chip, which is why it's so predictable.",
         hear: "Slide R4 upwards while playing. Past a point it stops getting louder and starts distorting: it has run out of battery voltage.",
@@ -460,7 +464,7 @@ export const LEVELS: Level[] = [
           { text: "Take R3 to column 6 instead, where R1 and R2 meet", put: [part("R3", "R", 1e6, "g6 g10")], right: true, because: "R1 and R2 split the 9 V in half. Resting at 4.5 V, the wave can swing up and down." },
         ],
         sums: [
-          sum("bias", { supply: 9, top: 10e3, bottom: 10e3 }, "R1 and R2, which meet at column 6. Two equal resistors halve the supply."),
+          sum("bias", { supply: 9, top: 10e3, bottom: 10e3 }, "R1 and R2, which meet at column 6. Two equal resistors halve the supply.", { supply: "BAT1", top: "R1", bottom: "R2" }),
         ],
         why: "A guitar signal swings above and below zero, but a 9 V battery only offers 0 to 9 V. So pedals invent a middle: two resistors, and a big capacitor to hold it still. The 1 MΩ passes that voltage on without loading the guitar.",
         hear: "Watch the output on the Scope before and after. The missing half of the wave comes back.",
@@ -482,8 +486,8 @@ export const LEVELS: Level[] = [
         answer: [part("R4", "R", 100e3, "c10 g9"), part("R5", "R", 4.7e3, "i9 i13"), part("C3", "C", 100e-9, "j13 b-13")],
         find: { C3: 10e-6 },
         sums: [
-          sum("opamp", { feedback: 100e3, ground: 4.7e3 }, "Your two resistors, for treble."),
-          sum("cutoff", { R: 4.7e3, f: 340 }, "R is the 4.7 kΩ. Below about 340 Hz the gain starts to fall."),
+          sum("opamp", { feedback: 100e3, ground: 4.7e3 }, "Your two resistors, for treble.", { feedback: "R4", ground: "R5" }),
+          sum("cutoff", { R: 4.7e3, f: 340 }, "R is the 4.7 kΩ. Below about 340 Hz the gain starts to fall.", { R: "R5", C: "C3" }),
         ],
         why: "To bass, the capacitor is a big resistance, so the gain falls towards 1. This is exactly how a Tube Screamer stays tight: 4.7 kΩ and 47 nF, cutting below 720 Hz. It's the reason for its famous middle hump.",
         hear: "Slide C3 from 47 nF to 1 µF and play the low E.",
@@ -503,7 +507,7 @@ export const LEVELS: Level[] = [
           { text: "The gain falls towards 1, but the clean note still gets through", right: true, because: "Conducting diodes act like a tiny R4, so 1 + R4 ÷ R5 heads for 1. The output is your guitar plus 0.6 V, so the peaks are rounded, not chopped flat." },
         ],
         sums: [
-          sum("opamp", { feedback: 220e3, ground: 10e3 }, "R4 and R5, for quiet notes. When the diodes conduct, it's as if feedback were a few hundred ohms. Try 500."),
+          sum("opamp", { feedback: 220e3, ground: 10e3 }, "R4 and R5, for quiet notes. When the diodes conduct, it's as if feedback were a few hundred ohms. Try 500.", { feedback: "R4", ground: "R5" }),
         ],
         why: "That's soft clipping, the Tube Screamer's sound: your pick attack stays on top of the distortion. Hard clipping (diodes to ground) flattens it, as in a RAT. Same diodes, different place.",
         hear: "Compare the Scope here with the hard clipper in level 2: rounded shoulders against flat tops.",
@@ -520,11 +524,12 @@ export const LEVELS: Level[] = [
           { text: "Turn both diodes round", put: [part("D1", "D", SILICON, "h9 d10"), part("D2", "D", SILICON, "a10 j9")], because: "They swap jobs: one still clips the top, the other the bottom, at the same voltage." },
         ],
         sums: [
-          sum("peak", { guitar: 0.1, gain: 22 }, "What the diodes would see across R4 on a gentle note. One diode stops it at 0.6 V, two in series at 1.2 V."),
+          sum("peak", { guitar: 0.1, gain: 22 }, "What the diodes would see across R4 on a gentle note. One diode stops it at 0.6 V, two in series at 1.2 V.", { guitar: "IN1", gain: "R4 R5", peak: "D1 D2" }),
         ],
         why: "This is the trick in the Boss SD-1. When both halves match you get the 3rd and 5th harmonics; break the match and the 2nd and 4th appear, which are octaves of the note. It fades when you dig in: a capacitor can't pass a steady voltage, so it slides the squashed wave back to the middle and evens it up. That's why it does very little in the hard clipper from level 2.",
         hear: "Set the guitar level to 100 mV, use the 440 Hz test tone and open Monitor, Spectrum. Look for the spike at 880 Hz, then turn the level up and watch it shrink.",
       },
+      ...AMPS,
     ],
   },
   {
@@ -560,15 +565,17 @@ export const LEVELS: Level[] = [
         ],
         open: true,
         sums: [
-          sum("opamp", { feedback: 100e3, ground: 4.7e3 }, "The boost."),
-          sum("cutoff", { R: 4.7e3, C: 100e-9 }, "Tight lows: the resistor and capacitor from the − input to ground."),
-          sum("cutoff", { R: 2.2e3, C: 47e-9 }, "Not fizzy: the clipper's resistor and the capacitor beside the diodes."),
+          sum("opamp", { feedback: 100e3, ground: 4.7e3 }, "The boost.", { feedback: "R4", ground: "R5" }),
+          sum("cutoff", { R: 4.7e3, C: 100e-9 }, "Tight lows: the resistor and capacitor from the − input to ground.", { R: "R5", C: "C3" }),
+          sum("cutoff", { R: 2.2e3, C: 47e-9 }, "Not fizzy: the clipper's resistor and the capacitor beside the diodes.", { R: "R6", C: "C5" }),
         ],
         why: "That's a whole pedal, and it's yours. From here the choices are taste: which diodes, where the filters sit, how much gain, whether to make any of them a knob.",
         hear: "Save it with Save to my pedals. In the Workshop you can tidy the board, get the parts list, export its frequency response and follow the build guide with a soldering iron.",
       },
+      ...DRIVES,
     ],
   },
+  { name: "6. Read a schematic, build a pedal", lessons: BUILDS },
   ...MODULATION,
 ];
 

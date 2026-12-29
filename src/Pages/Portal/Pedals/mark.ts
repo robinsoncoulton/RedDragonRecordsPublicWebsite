@@ -31,8 +31,14 @@ type Reading =
   /** Degrees it comes out ahead or behind, up to 180, and seconds late. */
   | { phase: number }
   | { delay: number }
+  /** Seconds until a short burst of this frequency comes back out, however it was kept. */
+  | { arrives: number }
   /** Decibels this frequency gains or loses when a low note goes from soft to hard. */
   | { opens: number }
+  /** Decibels less that a hard note of this frequency is boosted than a soft one, once it's been held a while. */
+  | { squeezed: number }
+  /** Seconds after a hard note stops until a soft one is within 6 dB of its full loudness. */
+  | { recovers: number }
   /** How much of the note itself is left among what comes out, 0–1. */
   | { left: number };
 type Pin = [part: string, pin: number];
@@ -126,7 +132,7 @@ export function mark(netlist: Netlist, goals: Goal[]): (number | null)[] {
     };
     if ("dc" in of) {
       const net = pinned(of.dc);
-      return net === undefined ? null : new Sim(netlist, 48000).resting().nets[net].dc;
+      return net === undefined ? null : new Sim(turned, 48000).resting().nets[net].dc;
     }
     if ("rate" in of || "swing" in of) {
       const net = pinned("rate" in of ? of.rate : of.swing);
@@ -147,6 +153,26 @@ export function mark(netlist: Netlist, goals: Goal[]): (number | null)[] {
     if ("opens" in of) {
       const through = (volts: number) => pick(watch(turned, (t) => note(110, volts)(t) + note(of.opens, 3e-3)(t), (sim) => sim.out, 1), of.opens)[0];
       return 20 * Math.log10(Math.max(1e-9, through(PLAYED)) / Math.max(1e-9, through(0.01)));
+    }
+    if ("squeezed" in of) {
+      const boost = (volts: number) => pick(watch(turned, note(of.squeezed, volts), (sim) => sim.out, 0.5), of.squeezed)[0] / volts;
+      return 20 * Math.log10(Math.max(1e-9, boost(5e-3)) / Math.max(1e-9, boost(PLAYED)));
+    }
+    if ("recovers" in of) {
+      // Hard until the watching starts, then soft.
+      const seen = watch(turned, (t) => note(of.recovers, t < 0 ? PLAYED : 5e-3)(t), (sim) => sim.out);
+      const block = Math.round((Math.ceil(of.recovers / 60) * RATE) / of.recovers);
+      const sizes = Array.from({ length: Math.floor(seen.length / block) }, (_, i) => pick(seen, of.recovers, i * block, (i + 1) * block)[0]);
+      // The end of the hard note can look loud at first, so count from the last quiet moment.
+      const quiet = sizes.map((size) => size < sizes[sizes.length - 1] / 2).lastIndexOf(true);
+      return ((quiet + 1) * block) / RATE;
+    }
+    if ("arrives" in of) {
+      const seen = watch(turned, (t) => (t >= 0 && t < 0.03 ? note(of.arrives, PLAYED)(t) : 0), (sim) => sim.out, 1);
+      const block = Math.round((Math.ceil(of.arrives / 200) * RATE) / of.arrives);
+      const sizes = Array.from({ length: Math.floor(seen.length / block) }, (_, i) => pick(seen, of.arrives, i * block, (i + 1) * block)[0]);
+      const loudest = Math.max(...sizes);
+      return loudest < 1e-3 ? null : (sizes.findIndex((size) => size > loudest / 2) * block) / RATE;
     }
     if ("left" in of) {
       const seen = watch(turned, note(of.left, SOFT), (sim) => sim.out, 1);
@@ -181,7 +207,7 @@ export function reading({ of }: Goal, value: number | null): string {
   if ("rate" in of || "pulses" in of) return value === 0 ? "still" : `${Number(value.toPrecision(value < 10 ? 2 : 3))} a second`;
   if ("moves" in of) return `${value.toFixed(1)} dB up and down`;
   if ("bends" in of || "phase" in of) return `${Math.round(value)}°`;
-  if ("delay" in of) return formatValue(value, "s");
+  if ("delay" in of || "arrives" in of || "recovers" in of) return formatValue(value, "s");
   if ("added" in of || "even" in of || "left" in of) return `${(value * 100).toFixed(value < 0.1 ? 1 : 0)}%`;
   return value < -80 ? "silent" : `${value > 0 ? "+" : value < 0 ? "−" : ""}${Math.abs(value).toFixed(1)} dB`;
 }

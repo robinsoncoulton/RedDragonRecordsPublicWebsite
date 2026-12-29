@@ -6,7 +6,7 @@ import { MOST, buildNetlist, columnsOf, isFree } from "./netlist";
 import type { Part } from "./parts";
 import { PRESETS } from "./presets";
 
-const step = (s: Partial<Step>): Step => ({ do: "change", part: "", kind: null, value: null, model: null, knob: null, name: null, joins: null, why: "", ...s });
+const step = (s: Partial<Step>): Step => ({ do: "change", part: "", kind: null, value: null, model: null, knob: null, name: null, joins: null, code: null, why: "", ...s });
 const netOf = (parts: Part[], id: string) => buildNetlist({ name: "", parts }).parts.find((p) => p.id === id)!.nets;
 /** Which pins share a connection, whatever the connections are numbered. */
 const joined = (parts: Part[], without: string[] = []) => {

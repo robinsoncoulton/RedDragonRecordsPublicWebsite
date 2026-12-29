@@ -409,6 +409,8 @@ export interface PedalAnswer {
     name: string | null;
     /** What each pin joins, by the names in the circuit it was sent. */
     joins: string[] | null;
+    /** The whole sketch for an Arduino. */
+    code: string | null;
     why: string;
   }[];
   /** Dollars. */
@@ -422,9 +424,9 @@ export const pedals = {
   update: async (id: string, pedal: { name: string; parts: Part[] }) =>
     (await api<{ data: SavedPedal }>(`/pedals/${id}`, pedal, "PUT")).data,
   delete: (id: string) => api<null>(`/pedals/${id}`, undefined, "DELETE"),
-  /** `circuit` as brief.ts writes it; `messages` oldest first, ending with the question. `onText` gets the reply bit by bit. */
-  ask: async (circuit: string, messages: { role: "user" | "assistant"; text: string }[], onText: (text: string) => void, signal: AbortSignal): Promise<PedalAnswer> => {
-    const reader = (await request("/pedals/ask", { circuit, messages }, "POST", signal)).body!.getReader();
+  /** `circuit` as brief.ts writes it; `messages` oldest first, ending with the question. `onText` gets the reply bit by bit. `lesson`: whether the one it's about has been answered. */
+  ask: async (circuit: string, messages: { role: "user" | "assistant"; text: string }[], onText: (text: string) => void, signal: AbortSignal, lesson?: "working" | "answered"): Promise<PedalAnswer> => {
+    const reader = (await request("/pedals/ask", { circuit, messages, lesson }, "POST", signal)).body!.getReader();
     const decoder = new TextDecoder();
     let rest = "";
     for (;;) {

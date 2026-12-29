@@ -65,6 +65,8 @@ function noteFor(part: Part): string {
       return `Flat side facing ${reversed ? "away from you, towards the top of the board" : "you, towards the bottom of the board"}. Makers differ, so check the legs against its datasheet.`;
     case "U":
     case "PT":
+    case "ARD":
+      if (kind === "ARD") return "It straddles the gap, with its USB socket to the right. Load the sketch over USB before you build round it.";
       return "It straddles the gap down the middle, with the notch to the left.";
     case "BAT":
       return "Last of all. If there is more than one breadboard, join each one's rails to the next one's first. Check the board against the picture first, because this makes it live.";

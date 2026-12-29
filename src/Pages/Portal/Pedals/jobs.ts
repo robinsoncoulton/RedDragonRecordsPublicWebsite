@@ -405,12 +405,20 @@ export function jobOf(id: string, netlist: Netlist, rest: Pick<Readings, "nets">
     case "M":
       return transistorJob();
     case "PT":
+    case "ARD":
     case "U": {
       const chip = CHIPS[part.model ?? ""];
+      if (chip?.type === "nano") return "Does what its sketch says. Look for analogRead and digitalRead to see what it listens to, and analogWrite and digitalWrite to see what it works.";
+      if (chip?.type === "digipot") return "A knob that an Arduino turns. The number it was last sent sets how far its wiper is along the track.";
       if (chip?.type === "echo") return "Plays the sound back a moment later. Some of what comes out goes back in, so each echo makes another, quieter one. The resistance from pin 6 to ground sets how long it waits.";
-      if (chip?.line && chip.line.stages > 1024) return "Holds the signal back for up to about a third of a second. Some of what comes out goes back in, so each echo makes another, quieter one.";
+      if (chip?.lines && chip.lines[0].stages > 1024) return "Holds the signal back for up to about a third of a second. Some of what comes out goes back in, so each echo makes another, quieter one.";
       if (chip?.type === "bbd") return "Holds the signal back by a few thousandths of a second. Mixed with the undelayed sound, a delay that keeps changing makes chorus, or flanging when it's shorter.";
       if (chip?.type === "clock") return "Drives the delay chip. The faster it ticks, the shorter the delay, so whatever feeds its pin 7 is what makes the sound move.";
+      if (chip?.type === "comparator") return "Makes the clock. A steady current fills a small capacitor, and each time it reaches the voltage on pin 2 this empties it and starts again. Raise that voltage and it ticks more slowly, so the delay gets longer.";
+      if (chip?.type === "divider") return "Halves the clock's speed, and turns it into the two even, opposite ticks the delay chips need.";
+      if (chip?.type === "inverter") return "Gives the clock enough strength to drive the delay chips.";
+      if (chip?.type === "switch") return "Three switches worked by the voltages on pins 9, 10 and 11, so one switch on the panel can change several connections at once.";
+      if (chip?.type === "compander") return "Squeezes loud and soft closer together before the delay, and pulls them apart again after it. The delay's hiss gets pushed down on the way.";
       if (chip) return "Amplifies by an amount set by the current into its pin 5, so follow that pin back to see what controls it.";
       const mine = amps.filter((x) => x.part === part);
       return mine.map((x) => ampJob(x, mine.length > 1 ? `The half on pin ${part.nets.indexOf(x.out) + 1}` : "It")).filter(Boolean).join(" ") || null;

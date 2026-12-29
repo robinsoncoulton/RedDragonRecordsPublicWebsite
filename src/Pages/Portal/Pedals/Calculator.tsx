@@ -6,7 +6,7 @@ import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { nearestStock } from "./parts";
 import { control } from "./styles";
-import { SUMS, Worked, answer, filled, missing, read, show } from "./sums";
+import { SUMS, Worked, answer, asJavaScript, filled, missing, read, show } from "./sums";
 
 const Card = styled.div<ThemedElementProps>`
   margin: 0 0 ${designTokens.spacing.sm};
@@ -44,6 +44,21 @@ const Card = styled.div<ThemedElementProps>`
     font-size: ${designTokens.fontSize.xs};
     color: ${({ theme }) => getColors(theme).textMuted};
   }
+  small b {
+    font-size: inherit;
+    color: ${({ theme }) => getColors(theme).primary};
+  }
+  summary {
+    font-size: ${designTokens.fontSize.xs};
+  }
+  pre {
+    margin: ${designTokens.spacing.xs} 0 0;
+    padding: ${designTokens.spacing.sm};
+    overflow-x: auto;
+    font: ${designTokens.fontSize.xs}/1.5 ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    border-radius: ${designTokens.radius.sm};
+    background: ${({ theme }) => getColors(theme).textMuted}1f;
+  }
   output {
     display: block;
     margin-bottom: ${designTokens.spacing.xs};
@@ -58,8 +73,26 @@ const Card = styled.div<ThemedElementProps>`
 `;
 
 /** One formula, with this lesson's numbers to change. Any of its values can be the one worked out. */
-export const Calculator: React.FC<{ worked: Worked }> = ({ worked }) => {
+export const Calculator: React.FC<{
+  worked: Worked;
+  /** Called with the parts the value being edited stands for, and with none when it's left. */
+  onPoint?: (parts: string[]) => void;
+}> = ({ worked, onPoint }) => {
   const { theme } = useTheme();
+  const [editing, setEditing] = React.useState<string | null>(null);
+  const pointing = editing && worked.parts?.[editing];
+  React.useEffect(() => {
+    if (!pointing || !onPoint) return;
+    onPoint(pointing.split(" "));
+    return () => onPoint([]);
+  }, [pointing, onPoint]);
+  /** What a value is, and which parts have it. */
+  const about = (name: string) => (
+    <small>
+      {SUMS[worked.sum].vars[name].about}
+      {worked.parts?.[name] && <>{" · "}<b>{worked.parts[name].replace(/ /g, ", ")}</b></>}
+    </small>
+  );
   const sum = SUMS[worked.sum];
   const names = Object.keys(sum.vars);
   const [wanted, setWanted] = React.useState(() => missing(worked));
@@ -87,23 +120,27 @@ export const Calculator: React.FC<{ worked: Worked }> = ({ worked }) => {
           Work out{" "}
           <select
             value={wanted}
+            onFocus={() => setEditing(wanted)}
+            onBlur={() => setEditing(null)}
             onChange={(e) => {
               // What was just worked out becomes a number to change.
               if (possible) setTyped({ ...typed, [wanted]: show(value, unit) });
               else setTyped({ ...typed, [wanted]: typed[wanted] ?? "" });
               setWanted(e.target.value);
+              setEditing(e.target.value);
             }}
           >
             {names.map((name) => <option key={name}>{name}</option>)}
           </select>
           {` = ${sum.forms[wanted][0]}`}
         </span>
+        {about(wanted)}
       </label>
       <div>
         {names.filter((name) => name !== wanted).map((name) => (
           <label key={name}>
-            <span>{name} <small>{sum.vars[name].about}</small></span>
-            <input value={typed[name]} aria-invalid={wrong.includes(name)} onChange={(e) => setTyped({ ...typed, [name]: e.target.value })} />
+            <span>{name} {about(name)}</span>
+            <input value={typed[name]} aria-invalid={wrong.includes(name)} onFocus={() => setEditing(name)} onBlur={() => setEditing(null)} onChange={(e) => setTyped({ ...typed, [name]: e.target.value })} />
           </label>
         ))}
       </div>
@@ -121,6 +158,12 @@ export const Calculator: React.FC<{ worked: Worked }> = ({ worked }) => {
         )}
       </output>
       <p>{worked.note}</p>
+      {possible && (
+        <details>
+          <summary>As JavaScript</summary>
+          <pre tabIndex={0}>{asJavaScript(worked, wanted, values)}</pre>
+        </details>
+      )}
     </Card>
   );
 };

@@ -13,6 +13,7 @@ import { Goal, met, reading } from "./mark";
 import type { Job, Result } from "./measure.worker";
 import type { Netlist } from "./netlist";
 import type { Part } from "./parts";
+import { Study, writeStudy } from "./study";
 import { Quiet, control } from "./styles";
 import type { Worked } from "./sums";
 
@@ -87,6 +88,13 @@ const Sums = styled.div`
   grid-template-columns: repeat(auto-fit, minmax(min(22rem, 100%), 1fr));
   gap: 0 ${designTokens.spacing.md};
 `;
+/** Stays in view while you scroll through the sums. */
+const Beside = styled.div`
+  @media (min-width: 1001px) {
+    position: sticky;
+    top: 6.5rem;
+  }
+`;
 const Choice = styled(Quiet)<{ $right?: boolean }>`
   &&[aria-pressed="true"] {
     color: ${({ theme, $right }) => getColors(theme)[$right ? "success" : "danger"]};
@@ -124,10 +132,16 @@ interface Props {
   onOpen: (id: string) => void;
   /** Puts these parts on the board in place of what's there. */
   onPut: (parts: Part[]) => void;
+  /** Points out parts on the board and in the kit; none to stop. */
+  onPoint: (parts: string[]) => void;
+  /** The schematic, kept beside the sums, as the board is further down the page. */
+  drawing: React.ReactNode;
+  /** The assistant, given how far this lesson has got. */
+  ask: (study: Study) => React.ReactNode;
 }
 
 /** One lesson. Give it the lesson's id as its key, so that each starts afresh. */
-export const Learn: React.FC<Props> = ({ lesson, netlist, problems, done, onDone, onOpen, onPut }) => {
+export const Learn: React.FC<Props> = ({ lesson, netlist, problems, done, onDone, onOpen, onPut, onPoint, drawing, ask }) => {
   const { theme } = useTheme();
   const [picked, setPicked] = React.useState<number | null>(null);
   const [hints, setHints] = React.useState(0);
@@ -145,6 +159,7 @@ export const Learn: React.FC<Props> = ({ lesson, netlist, problems, done, onDone
 
   const at = LESSONS.indexOf(lesson);
   const next = LESSONS[at + 1];
+  const study = React.useMemo(() => writeStudy(lesson, { hints, picked, marks, solved }), [lesson, hints, picked, marks, solved]);
   return (
     <Panel theme={theme} aria-label="Lesson">
       <header>
@@ -197,44 +212,48 @@ export const Learn: React.FC<Props> = ({ lesson, netlist, problems, done, onDone
           </>
         )}
         <h3 style={{ marginTop: designTokens.spacing.md }}>The sums</h3>
-        <Sums>{lesson.sums.map((worked) => <Calculator key={worked.note} worked={worked} />)}</Sums>
+        <Sums>{lesson.sums.map((worked) => <Calculator key={worked.note} worked={worked} onPoint={onPoint} />)}</Sums>
         <details>
           <summary>What do the decibels mean?</summary>
           <Calculator worked={DECIBELS} />
         </details>
       </div>
 
-      <div aria-live="polite">
-        {option && (
-          <p>
-            <Mark theme={theme} $ok={!!option.right}>{option.right ? "✓ Right. " : "✗ Not that one. "}</Mark>
-            {option.because}
-          </p>
-        )}
-        {(!lesson.options || option) && (
-          <>
-            <h3>{lesson.options ? "Measured on the board" : "What it has to do"}</h3>
-            <ul>
-              {lesson.goals.map((g, i) => (
-                <li key={g.text}>
-                  <Mark theme={theme} $ok={!!marks && met(g, marks[i])}>{marks ? (met(g, marks[i]) ? "✓" : "✗") : "…"}</Mark> {g.text}
-                  {marks && <Mark theme={theme} $ok={met(g, marks[i])}>{` · now ${reading(g, marks[i])}`}</Mark>}
-                </li>
-              ))}
-            </ul>
-            {!lesson.options && works && problems.length > 0 && <p>It does the job, but there's a wiring mistake to fix first: {problems[0].text}</p>}
-          </>
-        )}
-        {solved && (
-          <>
-            <h3>Why it works</h3>
-            <p>{lesson.why}</p>
-            <h3>Now try this</h3>
-            <p>{lesson.hear}</p>
-            {next && <ActionButton theme={theme} type="button" $solid onClick={() => onOpen(next.id)}>{`Next: ${next.title}`}</ActionButton>}
-          </>
-        )}
-      </div>
+      <Beside>
+        <div aria-live="polite">
+          {option && (
+            <p>
+              <Mark theme={theme} $ok={!!option.right}>{option.right ? "✓ Right. " : "✗ Not that one. "}</Mark>
+              {option.because}
+            </p>
+          )}
+          {(!lesson.options || option) && (
+            <>
+              <h3>{lesson.options ? "Measured on the board" : "What it has to do"}</h3>
+              <ul>
+                {lesson.goals.map((g, i) => (
+                  <li key={g.text}>
+                    <Mark theme={theme} $ok={!!marks && met(g, marks[i])}>{marks ? (met(g, marks[i]) ? "✓" : "✗") : "…"}</Mark> {g.text}
+                    {marks && <Mark theme={theme} $ok={met(g, marks[i])}>{` · now ${reading(g, marks[i])}`}</Mark>}
+                  </li>
+                ))}
+              </ul>
+              {!lesson.options && works && problems.length > 0 && <p>It does the job, but there's a wiring mistake to fix first: {problems[0].text}</p>}
+            </>
+          )}
+          {solved && (
+            <>
+              <h3>Why it works</h3>
+              <p>{lesson.why}</p>
+              <h3>Now try this</h3>
+              <p>{lesson.hear}</p>
+              {next && <ActionButton theme={theme} type="button" $solid onClick={() => onOpen(next.id)}>{`Next: ${next.title}`}</ActionButton>}
+            </>
+          )}
+        </div>
+        {drawing}
+      </Beside>
+      {ask(study)}
     </Panel>
   );
 };

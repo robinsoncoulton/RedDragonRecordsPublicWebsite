@@ -35,7 +35,7 @@ export function stripOf(hole: string): string {
 }
 
 /** How many columns there are on the boards these parts need, with somewhere left to put a chip. */
-export function columnsOf(parts: Pick<Part, "at">[]): number {
+export function columnsOf(parts: Pick<Part, "at">[], spare = KINDS.U.pins.length / 2): number {
   const used: boolean[] = [];
   let last = 1;
   parts.forEach((p) => p.at.forEach((hole) => {
@@ -46,7 +46,7 @@ export function columnsOf(parts: Pick<Part, "at">[]): number {
   const columns = (boardOf(last) + 1) * COLUMNS;
   for (let col = 1, run = 0; col <= columns; col++) {
     run = used[col] ? 0 : col % COLUMNS === 1 ? 1 : run + 1;
-    if (run === KINDS.U.pins.length / 2) return columns;
+    if (run === spare) return columns;
   }
   return Math.min(MOST, columns + COLUMNS);
 }
