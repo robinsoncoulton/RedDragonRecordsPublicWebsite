@@ -11,7 +11,16 @@ export interface Section {
   name: string;
   about: string;
   parts: string[];
+  kind: string;
+  /** The nets the guitar's signal comes in by and leaves by, for stages where comparing the two says something. */
+  through?: [number, number];
 }
+
+/** A hue for each section in turn, far from the last one's. Clear of red and green, which mean selected and joined. */
+export const hueOf = (i: number) => {
+  const along = ((i * 0.618) % 1) * 235;
+  return Math.round(along < 75 ? 20 + along : 100 + along);
+};
 
 /** One thing that amplifies: a transistor, a chip, or half of a dual op-amp. */
 interface Unit {
@@ -29,6 +38,11 @@ interface Clump {
   parts: NetPart[];
   nets: Set<number>;
 }
+
+/** Stages that do something to the size of the signal there and then, rather than move it about or move by themselves. */
+const STEADY = ["Buffer", "Gain stage", "Clipping stage", "Clipping diodes", "Low-pass filter", "High-pass filter", "Tone network", "Controls", "Coupling"];
+/** From the first of these on, the signal changes by itself, so one measurement says little. */
+const MOVING = ["Delay line", "Phase shifter", "Swept filter", "Variable gain", "Compander", "Switching", "Arduino"];
 
 type Kind = keyof typeof ABOUT;
 const ABOUT = {
@@ -301,6 +315,20 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
   if (biasParts.size) joined.push({ kind: "Bias voltage", parts: biasParts, units: [] });
   if (powerParts.length) joined.push({ kind: "Power", parts: new Set(powerParts), units: [] });
 
+  /** An op-amp's feedback keeps its − input still, whatever the signal does. */
+  const held = new Set(units.filter((u) => u.type === "opamp" && !u.outs.includes(u.minus)).map((u) => u.minus));
+  const moves = joined.findIndex((d) => MOVING.includes(d.kind));
+  const through = (d: Draft, i: number): [number, number] | undefined => {
+    if (!STEADY.includes(d.kind) || (moves >= 0 && i > moves)) return;
+    const amps = d.units.map((u) => u.part);
+    // By their stage's own pins, since a dual op-amp can be in two.
+    const mine = [...d.units.flatMap((u) => [...u.ins, ...u.outs]), ...Array.from(d.parts).filter((p) => !amps.includes(p)).flatMap(ends)];
+    const edges = Array.from(new Set(mine)).filter((n) => !still(n) && !held.has(n) && far[n] !== undefined && (at(n).some((p) => !d.parts.has(p)) || units.some((u) => !d.units.includes(u) && [...u.ins, ...u.outs].includes(n))));
+    edges.sort((a, b) => far[a] - far[b]);
+    const outs = edges.slice(1).filter((n) => d.units.some((u) => u.outs.includes(n)));
+    const [to] = (outs.length ? outs : edges.slice(1)).slice(-1);
+    return to === undefined ? undefined : [edges[0], to];
+  };
   const title = (d: Draft) => {
     const knobs = Array.from(d.parts).filter((p) => p.kind === "POT" && p.name && !d.kind.startsWith(p.name)).map((p) => p.name);
     return d.name || (knobs.length && d.units.length ? `${d.kind} (${knobs.join(", ")})` : d.kind);
@@ -308,6 +336,6 @@ export function sectionsOf(netlist: Netlist, rest: Pick<Readings, "nets">): Sect
   return joined.map((d, i) => {
     const same = joined.filter((o) => title(o) === title(d)).length;
     const nth = joined.slice(0, i + 1).filter((o) => title(o) === title(d)).length;
-    return { name: same > 1 ? `${title(d)} ${nth}` : title(d), about: ABOUT[d.kind], parts: Array.from(d.parts).map((p) => p.id) };
+    return { name: same > 1 ? `${title(d)} ${nth}` : title(d), about: ABOUT[d.kind], parts: Array.from(d.parts).map((p) => p.id), kind: d.kind, through: through(d, i) };
   });
 }

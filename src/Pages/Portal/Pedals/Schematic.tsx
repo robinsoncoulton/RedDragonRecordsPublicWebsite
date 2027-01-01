@@ -137,10 +137,14 @@ interface Lasso {
   to: [number, number];
 }
 
+const NONE: string[] = [];
+
 export const Schematic: React.FC<{
   name: string;
   netlist: Netlist;
   selected: string | null;
+  /** Ids of the parts selected together, when it's more than one. */
+  picks?: string[];
   hover: Hover;
   heat: Heat | null;
   progress: Progress | null;
@@ -150,15 +154,17 @@ export const Schematic: React.FC<{
   made?: Set<number>;
   /** Parts to show as joined up, and whether every leg is. */
   placed?: Map<string, boolean>;
+  /** Colours for the parts of each section. */
+  tints?: Map<string, string>;
   zoom: number;
   /** Changes to where things are drawn that aren't saved yet. */
   layout: Layout | undefined;
   onArrange: (layout: Layout) => void;
   onSelect: (id: string | null) => void;
-  /** Shift-clicking a part, or drawing a box round some. `add`: along with those picked already. */
+  /** Drawing a box round some parts, or clicking with Shift, or with Cmd or Ctrl for all of a kind. `add`: along with those picked already. */
   onPick: (ids: string[], add: boolean) => void;
   onHover: (hover: Hover, at: { x: number; y: number }) => void;
-}> = ({ name, netlist, selected, hover, heat, progress, only, made, placed, zoom, layout, onArrange, onSelect, onPick, onHover }) => {
+}> = ({ name, netlist, selected, picks = NONE, hover, heat, progress, only, made, placed, tints, zoom, layout, onArrange, onSelect, onPick, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const [drag, setDrag] = React.useState<Drag | null>(null);
@@ -179,9 +185,18 @@ export const Schematic: React.FC<{
   const current = progress?.current;
   React.useEffect(() => {
     const s = drawing.symbols.find((x) => x.part.id === (current?.id ?? selected));
-    if (s && svg.current && !drag) scrollTo(svg.current, (s.x - drawing.box[0]) / drawing.box[2], (s.y - drawing.box[1]) / drawing.box[3], !current);
+    // With the pointer on the drawing, that's where to look.
+    if (s && svg.current && !drag && !svg.current.parentElement!.matches(":hover")) scrollTo(svg.current, (s.x - drawing.box[0]) / drawing.box[2], (s.y - drawing.box[1]) / drawing.box[3], !current);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- dropping a part shouldn't scroll
   }, [current, selected, netlist, zoom]);
+  const together = picks.join(" ");
+  React.useEffect(() => {
+    const block = drawing.symbols.filter((s) => picks.includes(s.part.id));
+    if (!block.length || !svg.current) return;
+    const [x, y] = [block.reduce((sum, s) => sum + s.x, 0) / block.length, block.reduce((sum, s) => sum + s.y, 0) / block.length];
+    scrollTo(svg.current, (x - drawing.box[0]) / drawing.box[2], (y - drawing.box[1]) / drawing.box[3], true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- moving them shouldn't scroll
+  }, [together]);
   /** Which connection a jumper wire makes. */
   const wiring = current?.kind === "WIRE" ? netlist.strips[stripOf(current.at[0])] : -1;
   const over = (target: Hover) => ({
@@ -190,10 +205,17 @@ export const Schematic: React.FC<{
   });
   const grab = (grip: Grip) => ({
     onPointerDown: (e: React.PointerEvent) => {
-      if (e.button) return;
-      if (e.shiftKey && "part" in grip) return onPick([grip.part], true);
+      if (e.button && !e.ctrlKey) return;
+      let held = grip;
+      if ("part" in grip) {
+        const { part } = grip;
+        const kind = netlist.parts.find((p) => p.id === part)?.kind;
+        if (e.metaKey || e.ctrlKey) return onPick(netlist.parts.filter((p) => p.kind === kind).map((p) => p.id), e.shiftKey);
+        if (e.shiftKey) return onPick([part], true);
+        if (picks.includes(part)) held = { part, with: picks };
+      }
       svg.current!.setPointerCapture(e.pointerId);
-      setDrag({ grip, x: e.clientX, y: e.clientY, from: layoutOf(netlist, drawing), box: drawing.box });
+      setDrag({ grip: held, x: e.clientX, y: e.clientY, from: layoutOf(netlist, drawing), box: drawing.box });
     },
   });
   const spotAt = (e: React.PointerEvent): [number, number] => {
@@ -220,14 +242,16 @@ export const Schematic: React.FC<{
     }
     if (drag?.now) onArrange(drag.now);
     // Captured pointers click the drawing rather than the part, so select it here.
-    if (drag && "part" in drag.grip) onSelect(drag.grip.part);
+    // On one being built from, selecting a part picks it up to place, so only a click does.
+    if (drag && "part" in drag.grip && !(drag.now && (drag.grip.with || placed))) onSelect(drag.grip.part);
     setDrag(null);
   };
   const onKeyDown = (e: React.KeyboardEvent) => {
     const step = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1] }[e.key];
-    if (!step || !selected || !drawing.symbols.some((s) => s.part.id === selected)) return;
+    const part = selected ?? picks[0];
+    if (!step || !part || !drawing.symbols.some((s) => s.part.id === part || picks.includes(s.part.id))) return;
     e.preventDefault();
-    onArrange(moved(layoutOf(netlist, drawing), netlist, { part: selected }, step[0], step[1]));
+    onArrange(moved(layoutOf(netlist, drawing), netlist, picks.length ? { part, with: picks } : { part }, step[0], step[1]));
   };
   const path = (points: [number, number][]) => `M${points.map((p) => p.join(" ")).join("L")}`;
   return (
@@ -250,6 +274,8 @@ export const Schematic: React.FC<{
         svg.current.setPointerCapture(e.pointerId);
         setLasso({ from: spotAt(e), to: spotAt(e) });
       }}
+      // Ctrl-click opens a menu on a Mac.
+      onContextMenu={(e) => e.ctrlKey && e.preventDefault()}
       onPointerMove={onDrag}
       onPointerUp={onDrop}
       onPointerCancel={() => {
@@ -259,14 +285,14 @@ export const Schematic: React.FC<{
     >
       {(drag || layout) && (
         <>
-          <pattern id="schematic-grid" width={1} height={1} patternUnits="userSpaceOnUse">
-            <circle cx={0.06} cy={0.06} r={0.06} fill={colors.textMuted} />
+          <pattern id="schematic-grid" x={-0.5} y={-0.5} width={1} height={1} patternUnits="userSpaceOnUse">
+            <circle cx={0.5} cy={0.5} r={0.06} fill={colors.textMuted} />
           </pattern>
           <rect x={Math.floor(l)} y={Math.floor(t)} width={w + 1} height={h + 1} fill="url(#schematic-grid)" opacity={0.5} pointerEvents="none" />
         </>
       )}
       {drawing.wires.map((wire, i) => (
-        <g key={i} opacity={wire.net === wiring ? 1 : wire.part ? seen(wire.part) : joined(wire.net)} {...over({ net: wire.net })} {...(!wire.part && { ...grab({ net: wire.net }), style: { cursor: "ew-resize", touchAction: "none" } })}>
+        <g key={i} opacity={wire.net === wiring ? 1 : wire.part ? seen(wire.part) : joined(wire.net)} {...over({ net: wire.net })} {...((wire.lead || !wire.part) && { ...grab(wire.lead ?? { net: wire.net }), style: { cursor: wire.lead ? "ns-resize" : "ew-resize", touchAction: "none" } })}>
           {casing && heat?.nets && <path d={path(wire.points)} stroke={colors.textMuted} strokeWidth={0.62} />}
           <path d={path(wire.points)} stroke={colour(wire.net)} strokeWidth={hover && "net" in hover && hover.net === wire.net ? 0.3 : heat?.nets ? 0.45 : undefined} />
           <path d={path(wire.points)} stroke="transparent" strokeWidth={0.9} />
@@ -291,11 +317,13 @@ export const Schematic: React.FC<{
         </g>
       ))}
       {drawing.symbols.map((s) => {
-        const lit = s.part.id === selected || s.part.id === current?.id || (hover && "part" in hover && hover.part === s.part.id);
+        const chosen = s.part.id === selected || picks.includes(s.part.id);
+        const lit = chosen || s.part.id === current?.id || (hover && "part" in hover && hover.part === s.part.id);
         const level = heat?.parts?.[s.part.id];
         // Before being selected, which has its own box: a part just put down is both.
         const good = placed?.get(s.part.id);
-        const ink = good ? colors.success : good === false ? PARTLY[theme] : lit ? colors.primary : level !== undefined ? shade(level) : quiet;
+        const tint = lit && good === undefined ? undefined : tints?.get(s.part.id);
+        const ink = tint ? tint : good ? colors.success : good === false ? PARTLY[theme] : lit ? colors.primary : level !== undefined ? shade(level) : quiet;
         const spot = labelSpot(s);
         const { part } = s;
         const detail = part.name || (part.model && KINDS[part.kind].unit === undefined ? part.model.replace(/ \(.*/, "") : isJack(part.kind) || !part.value ? "" : formatValue(part.value, KINDS[part.kind].unit));
@@ -312,7 +340,7 @@ export const Schematic: React.FC<{
             {...grab({ part: part.id, unit: s.unit })}
             {...over({ part: part.id })}
           >
-            <rect x={-2.4} y={-2.4} width={4.8} height={4.8} rx={0.8} fill={part.id === selected ? colors.primary : "transparent"} fillOpacity={0.25} stroke={part.id === selected ? colors.primary : "none"} strokeWidth={0.16} />
+            <rect x={-2.4} y={-2.4} width={4.8} height={4.8} rx={0.8} fill={chosen ? colors.primary : "transparent"} fillOpacity={0.25} stroke={chosen ? colors.primary : "none"} strokeWidth={0.16} />
             {casing && level !== undefined && (
               <g transform={turn} stroke={colors.textMuted} strokeWidth={0.55}>
                 <Shape s={s} ink={colors.textMuted} />
@@ -321,7 +349,7 @@ export const Schematic: React.FC<{
             <g transform={turn}>
               <Shape s={s} ink={ink} />
             </g>
-            <text textAnchor={spot.anchor} fill={good ? colors.success : good === undefined && lit && part.id !== selected ? colors.primary : colors.text} stroke="none">
+            <text textAnchor={spot.anchor} fill={tint ? tint : good ? colors.success : good === undefined && lit && !chosen ? colors.primary : colors.text} stroke="none">
               <tspan x={spot.x} y={spot.y} style={TEXT}>{part.kind === "IN" ? "Guitar" : part.kind === "OUT" ? "Out" : part.id + s.unit}{lying && detail ? ` ${detail}` : ""}</tspan>
               {!lying && detail ? <tspan x={spot.x} dy={1.3} style={TEXT}>{detail}</tspan> : null}
             </text>

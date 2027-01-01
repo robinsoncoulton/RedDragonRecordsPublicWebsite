@@ -4,7 +4,7 @@
 import type { PedalAnswer } from "../../../Api/portal";
 import { arrange, drawnAt } from "./arrange";
 import { Point, drawSchematic } from "./layout";
-import { COLUMNS, MOST, ROW_Y, boardOf, buildNetlist, columnsOf, footprint, isFree, parseHole, placeOf, stripOf, swapModel } from "./netlist";
+import { COLUMNS, MOST, ROW_Y, boardOf, buildNetlist, columnsOf, footprint, isFree, parseHole, placeOf, plusRails, stripOf, swapModel } from "./netlist";
 import { Circuit, KINDS, Kind, MODELS, Part, formatValue, isJack, nextId, parseValue, pinOrder } from "./parts";
 import { compile } from "./sketch";
 
@@ -271,6 +271,27 @@ export function planSteps(circuit: Circuit, steps: Step[], ms = 4000): Plan {
     boards.push(parts);
   }
   return { boards };
+}
+
+/** The parts in `known` that some words name. */
+export function namedIn(text: string, known: string[]): string[] {
+  const words = new Set(text.match(/\w+/g));
+  return known.filter((id) => words.has(id));
+}
+
+/** The parts in `known` to look at for a step: its own, or what it joins if that isn't on the board. */
+export function partsOf(step: Step, boards: Part[][], i: number, known: string[]): string[] {
+  if (step.do === "arrange") return [];
+  const before = boards[i] ?? boards[boards.length - 1];
+  const after = boards[i + 1] ?? before;
+  const fresh = after.filter((p) => !before.some((o) => o.id === p.id));
+  const id = step.do === "add" ? fresh.find((p) => p.kind !== "WIRE")?.id : step.part;
+  if (id && known.includes(id)) return [id];
+  const netlist = buildNetlist({ name: "", parts: step.do === "add" ? after : before });
+  const joins = step.do === "wire" ? fresh.flatMap((p) => p.at.map((h) => netlist.strips[stripOf(h)])) : netlist.parts.find((p) => p.id === id)?.nets ?? [];
+  // Half the circuit joins ground and the supply, so they say nothing about where.
+  const common = [0, ...plusRails(netlist)];
+  return netlist.parts.filter((p) => p.id !== id && known.includes(p.id) && p.nets.some((n) => joins.includes(n) && !common.includes(n))).map((p) => p.id);
 }
 
 /** "Move C4", "Add R20, 47 kΩ". */

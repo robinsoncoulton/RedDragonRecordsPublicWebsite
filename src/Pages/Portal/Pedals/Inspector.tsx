@@ -5,12 +5,14 @@ import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { Meta } from "../IndexList";
-import { isFree, parseHole } from "./netlist";
+import { Netlist, isFree, parseHole } from "./netlist";
 import type { Problem } from "./check";
 import type { Section } from "./sections";
 import { SHEETS } from "./library";
 import { Circuit, KINDS, MODELS, Part, aboutModel, firstHalf, formatValue, groupOf, parseValue, pinInfo, pinOrder, stockSteps, stockValue, isChip } from "./parts";
 import { Quiet, control } from "./styles";
+import type { Job, Result } from "./measure.worker";
+import { Through, readingOf } from "./stages";
 
 /** `sweeping`: one of many small changes from a drag, undone together. */
 type Change = (id: string, patch: Partial<Part>, sweeping?: boolean) => void;
@@ -186,23 +188,65 @@ const Sweep: React.FC<{ part: Part; original: number; label: string; onChange: C
   );
 };
 
-/** The stages the pedal is made of. Pointing at one shows it by itself; clicking keeps it that way. */
-export const Sections: React.FC<{ sections: Section[]; shown: Section | undefined; pinned: string | null; onPoint: (name: string | null) => void; onPin: (name: string | null) => void }> = ({ sections, shown, pinned, onPoint, onPin }) => {
+/** What each stage does to the signal, worked out off the main thread the first time one is looked at after a change. */
+function useMeasured(netlist: Netlist, sections: Section[], looking: boolean) {
+  const [asked, setAsked] = React.useState<Section[] | null>(null);
+  const [result, setResult] = React.useState<{ sections: Section[]; measured: Map<Section, ReturnType<typeof readingOf>> } | null>(null);
+  React.useEffect(() => {
+    if (looking) setAsked(sections);
+  }, [looking, sections]);
+  const wanted = asked === sections;
+  React.useEffect(() => {
+    const steady = sections.filter((s) => s.through);
+    if (!wanted || !steady.length) return;
+    const worker = new Worker(new URL("./measure.worker.ts", import.meta.url));
+    const finish = (through: Through[] = []) => setResult({ sections, measured: new Map(through.map((t, i) => [steady[i], readingOf(steady[i], t)])) });
+    worker.onmessage = (e: MessageEvent<Result>) => finish(e.data.through);
+    // The descriptions do without.
+    worker.onerror = () => finish();
+    // A knob being turned changes the circuit many times a second.
+    const wait = setTimeout(() => worker.postMessage({ netlist, stages: steady.map((s) => s.through) } as Job), 150);
+    return () => {
+      clearTimeout(wait);
+      worker.terminate();
+    };
+  }, [netlist, sections, wanted]);
+  const measured = result?.sections === sections ? result.measured : null;
+  return { measured, busy: !measured };
+}
+
+/** The stages the pedal is made of, or will be: with `built`, those that aren't yet are grey. Pointing at one shows it by itself; clicking selects its parts, and with Shift adds them or takes them away. */
+export const Sections: React.FC<{ netlist: Netlist; sections: Section[]; pointed: Section | undefined; selected: string[]; built?: (section: Section) => boolean; tints?: Map<string, string>; onPoint: (name: string | null) => void; onPick: (section: Section, add: boolean) => void }> = ({ netlist, sections, pointed, selected, built, tints, onPoint, onPick }) => {
   const { theme } = useTheme();
+  const chosen = sections.filter((s) => s.parts.every((id) => selected.includes(id)));
+  const shown = pointed ?? (chosen.length === 1 ? chosen[0] : undefined);
+  const { measured, busy } = useMeasured(netlist, sections, !!shown);
+  const reading = shown && measured?.get(shown);
   return (
     <Fields theme={theme}>
       <h2>Sections</h2>
       <div style={{ display: "flex", flexWrap: "wrap", gap: designTokens.spacing.xs }} onPointerLeave={() => onPoint(null)}>
-        {sections.map(({ name }) => (
-          <Quiet key={name} theme={theme} style={{ whiteSpace: "normal", textAlign: "left" }} type="button" aria-pressed={pinned === name} onPointerEnter={() => onPoint(name)} onFocus={() => onPoint(name)} onBlur={() => onPoint(null)} onClick={() => onPin(pinned === name ? null : name)}>
+        {sections.map((section) => {
+          const { name } = section;
+          const waiting = built && !built(section);
+          return <Quiet key={name} theme={theme} style={{ whiteSpace: "normal", textAlign: "left", ...(waiting && !chosen.includes(section) && { color: getColors(theme).textMuted, borderStyle: "dashed" }) }} title={waiting ? "Not built yet" : undefined} type="button" aria-pressed={chosen.includes(section)} onPointerEnter={() => onPoint(name)} onFocus={() => onPoint(name)} onBlur={() => onPoint(null)} onClick={(e) => onPick(section, e.shiftKey)}>
+            {tints && <i aria-hidden="true" style={{ display: "inline-block", width: "0.6em", height: "0.6em", marginRight: "0.4em", borderRadius: "50%", background: tints.get(section.parts[0]) }} />}
             {name}
-          </Quiet>
-        ))}
+          </Quiet>;
+        })}
       </div>
       {/* Room for the longest, so nothing below moves. */}
-      <Meta theme={theme} style={{ minHeight: "6em" }}>
-        {shown ? `${shown.about} ${shown.parts.length > 12 ? `${shown.parts.length} parts.` : `${shown.parts.join(", ")}.`}` : "Point at a section to see its parts on their own. Click to keep it."}
-      </Meta>
+      <div style={{ minHeight: "11rem" }}>
+        {shown ? (
+          <>
+            <Meta theme={theme} style={{ color: getColors(theme).text }}>{reading?.plain ?? shown.about}</Meta>
+            {shown.through && (busy || reading) && <Meta theme={theme} style={{ color: getColors(theme).info, margin: `${designTokens.spacing.xs} 0` }}>{reading?.figures ?? "Measuring…"}</Meta>}
+            <Meta theme={theme}>{shown.parts.length > 12 ? `${shown.parts.length} parts` : shown.parts.join(", ")}</Meta>
+          </>
+        ) : (
+          <Meta theme={theme}>{`Point at a section to see its parts on their own. Click to select them, and Shift-click for several sections.${built ? " Grey ones aren't built yet." : ""}`}</Meta>
+        )}
+      </div>
     </Fields>
   );
 };

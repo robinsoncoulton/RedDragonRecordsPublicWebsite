@@ -1,8 +1,9 @@
 import React from "react";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
-import { COLUMNS, Netlist, PITCH, ROW_Y, boardOf, columnsOf, footprint, isFree, joints, parseHole, placeOf, plusRails, shifted, stripOf } from "./netlist";
+import { COLUMNS, Netlist, PITCH, ROW_Y, boardOf, columnsOf, footprint, isFree, joints, parseHole, placeOf, plusRails, stripOf } from "./netlist";
 import { resistorBands } from "./colourCode";
+import { fits, movedTogether, picksOf } from "./group";
 import { Heat, shade } from "./heat";
 import { Moving, moment, useMotion } from "./motion";
 import { Circuit, KINDS, Kind, Part, formatValue, inStep, isJack, isChip, pinInfo } from "./parts";
@@ -370,6 +371,8 @@ export const Board: React.FC<{
   /** Which piece of a kit the tool is, as two may be of a kind. */
   piece?: string;
   selected: string | null;
+  /** What's selected together, as group.ts has it, when it's more than one part or only one end of a wire. */
+  picks: string[];
   hover: Hover;
   heat: Heat | null;
   progress: Progress | null;
@@ -380,13 +383,15 @@ export const Board: React.FC<{
   surface: Surface;
   zoom: number;
   onPlace: (kind: Kind, holes: string[]) => void;
-  onMove: (id: string, holes: string[]) => void;
+  onMove: (parts: Part[]) => void;
   onSelect: (id: string | null) => void;
+  /** Drawing a box round some parts, or clicking with Shift, or with Cmd or Ctrl for all of a kind. `add`: along with those picked already. */
+  onPick: (picks: string[], add: boolean) => void;
   onHover: (hover: Hover, at: { x: number; y: number }) => void;
   /** Whether to show how the board got from what it was to this. */
   moving: boolean;
   onMoved: () => void;
-}> = ({ moving, onMoved, circuit, netlist, tool, piece, selected, hover, heat, progress, only, glow, surface, zoom, onPlace, onMove, onSelect, onHover }) => {
+}> = ({ moving, onMoved, circuit, netlist, tool, piece, selected, picks, hover, heat, progress, only, glow, surface, zoom, onPlace, onMove, onSelect, onPick, onHover }) => {
   const { theme } = useTheme();
   const colors = getColors(theme);
   const svg = React.useRef<SVGSVGElement>(null);
@@ -398,7 +403,10 @@ export const Board: React.FC<{
   const drawn = React.useMemo(() => ({ holes: holesOf(columns), pads: padsOf(COLUMNS), drilled: drilledOf(COLUMNS) }), [columns]);
   const [pointer, setPointer] = React.useState<string | null>(null);
   const [firstLead, setFirstLead] = React.useState<string | null>(null);
-  const [drag, setDrag] = React.useState<{ id: string; lead: number | null; from: string; holes: string[] | null } | null>(null);
+  /** `next`: the parts as they'd be if it were let go here. */
+  const [drag, setDrag] = React.useState<{ id: string; lead: number | null; picks: string[]; from: string; next: Part[] | null } | null>(null);
+  /** A box being drawn round some parts, corner to corner. */
+  const [lasso, setLasso] = React.useState<{ from: Point; to: Point } | null>(null);
   React.useEffect(() => setFirstLead(null), [tool, piece]);
   /** Turned over sideways, so left and right swap and the rows stay put. */
   const flipped = surface === "Perfboard, solder side";
@@ -409,25 +417,28 @@ export const Board: React.FC<{
   picked.current = circuit.parts.find((p) => p.id === selected);
   React.useEffect(() => {
     const part = step ?? picked.current;
-    if (!part || !svg.current) return;
+    // With the pointer on the drawing, that's where to look.
+    if (!part || !svg.current || svg.current.parentElement!.matches(":hover")) return;
     const c = centre(part.at.map(holeAt));
     scrollTo(svg.current, ((flipped ? boardW - c.x : c.x) + SIDE) / (boardW + 2 * SIDE), (c.y + 8) / height, !step);
   }, [step, selected, zoom, flipped, boardW, height]);
 
-  // Brings a group picked out in the schematic into view.
+  // Brings a section, or a group selected some other way than on here, into view.
+  const together = picks.join(" ");
   React.useEffect(() => {
-    const holes = only && circuit.parts.filter((p) => only.has(p.id)).flatMap((p) => p.at);
-    if (!holes?.length || !svg.current) return;
+    const holes = circuit.parts.flatMap((p) => (only ? (only.has(p.id) ? p.at : []) : p.at.filter((_, i) => picks.includes(p.id) || picks.includes(`${p.id}:${i}`))));
+    if (!holes.length || !svg.current) return;
     const c = centre(holes.map(holeAt));
     scrollTo(svg.current, ((flipped ? boardW - c.x : c.x) + SIDE) / (boardW + 2 * SIDE), (c.y + 8) / height, true);
     // eslint-disable-next-line react-hooks/exhaustive-deps -- editing the circuit shouldn't scroll
-  }, [only]);
+  }, [only, together]);
 
-  const toHole = (e: React.PointerEvent) => {
+  const spotAt = (e: React.PointerEvent): Point => {
     const m = svg.current!.getScreenCTM()!.inverse();
     const x = e.clientX * m.a + m.e;
-    return nearestHole({ x: flipped ? boardW - x : x, y: e.clientY * m.d + m.f }, columns);
+    return { x: flipped ? boardW - x : x, y: e.clientY * m.d + m.f };
   };
+  const toHole = (e: React.PointerEvent) => nearestHole(spotAt(e), columns);
   const partUnder = (e: React.PointerEvent) => (e.target as Element).closest("[data-part]")?.getAttribute("data-part") ?? null;
   /** Every part at the pointer, topmost first, but a part's body before another's thin leads across it. */
   const stackUnder = (e: React.PointerEvent) =>
@@ -439,16 +450,20 @@ export const Board: React.FC<{
   /** The part below the selected one, to select if this turns out to be a click and not a drag. */
   const below = React.useRef<{ id: string; x: number; y: number } | null>(null);
 
+  /** With no tool, a wire can still be pulled out of a rail. */
+  const placing = tool ?? (firstLead ? "WIRE" : null);
   /** Where the part being placed would go with the pointer at `hole`. */
   const landing = (hole: string | null): string[] | null => {
-    if (!tool || !hole) return null;
-    if (KINDS[tool].shape === "leads") return firstLead ? [firstLead, hole] : [hole];
-    return footprint(tool, hole, columns);
+    if (!placing || !hole) return null;
+    if (KINDS[placing].shape === "leads") return firstLead ? [firstLead, hole] : [hole];
+    return footprint(placing, hole, columns);
   };
-  const ghost = drag ? drag.holes : landing(pointer);
-  const ghostFits = !!ghost && isFree(circuit, ghost, drag?.id);
+  const moved = drag?.next?.filter((p) => !circuit.parts.includes(p)) ?? [];
+  const ghost = drag ? moved.flatMap((p) => p.at.filter((h, i) => h !== circuit.parts.find((o) => o.id === p.id)!.at[i])) : landing(pointer);
+  const ghostFits = drag ? !!drag.next && fits(circuit.parts, drag.next) : !!ghost && isFree(circuit, ghost);
 
   const onPointerDown = (e: React.PointerEvent) => {
+    if (e.button && !e.ctrlKey) return;
     const hole = toHole(e);
     if (tool) {
       const holes = landing(hole);
@@ -461,28 +476,45 @@ export const Board: React.FC<{
     const stack = lead !== null ? [] : stackUnder(e);
     // The selected part keeps hold when something covers it, so it can be dragged from there.
     const again = !!selected && stack.includes(selected);
-    const id = lead !== null || again ? selected : stack[0] ?? null;
+    const held = (id: string) => picks.includes(id) || picks.includes(`${id}:0`) || picks.includes(`${id}:1`);
+    const [add, alike] = [e.shiftKey, e.metaKey || e.ctrlKey];
+    const id = lead !== null || (again && !add && !alike) ? selected : (!add && !alike && stack.find(held)) || (stack[0] ?? null);
+    if (!id && e.pointerType !== "touch") {
+      svg.current!.setPointerCapture(e.pointerId);
+      const spot = spotAt(e);
+      // Right on the hole, so that boxes can still be drawn from beside it.
+      if (hole && /[+-]/.test(hole) && !add && !alike && isFree(circuit, [hole]) && Math.hypot(spot.x - holeAt(hole).x, spot.y - holeAt(hole).y) < 5) return setFirstLead(hole);
+      return setLasso({ from: spotAt(e), to: spotAt(e) });
+    }
+    const part = circuit.parts.find((p) => p.id === id);
+    if (part && alike) return onPick(circuit.parts.filter((p) => p.kind === part.kind).map((p) => p.id), add);
+    const near = lead !== null ? Number(lead) : part?.at.indexOf(hole ?? "") ?? -1;
+    /** What was clicked, which for a wire may be just the end. */
+    const pick = part?.kind === "WIRE" && near >= 0 ? `${part.id}:${near}` : id;
+    if (part && add) return onPick([pick!], true);
+    if (part && hole && held(pick!)) {
+      svg.current!.setPointerCapture(e.pointerId);
+      return setDrag({ id: part.id, lead: null, picks, from: hole, next: null });
+    }
     below.current = again && stack.length > 1 ? { id: stack[(stack.indexOf(selected!) + 1) % stack.length], x: e.clientX, y: e.clientY } : null;
     onSelect(id);
-    const part = circuit.parts.find((p) => p.id === id);
     if (!part || (isOffBoard(part) && lead === null)) return;
     // An end moves on its own whether or not the part was selected, so that dragging it there and back changes nothing.
-    const end = lead !== null ? Number(lead) : part.at.indexOf(hole ?? "");
-    const from = lead !== null ? part.at[end] : hole;
+    const from = lead !== null ? part.at[near] : hole;
     if (!from) return;
     svg.current!.setPointerCapture(e.pointerId);
-    const single = end >= 0 && KINDS[part.kind].shape === "leads";
-    setDrag({ id: part.id, lead: single ? end : null, from, holes: null });
+    const single = near >= 0 && KINDS[part.kind].shape === "leads";
+    setDrag({ id: part.id, lead: single ? near : null, picks: picksOf([part.id], circuit.parts), from, next: null });
   };
 
   const onPointerMove = (e: React.PointerEvent) => {
+    if (lasso) return setLasso({ ...lasso, to: spotAt(e) });
     const hole = toHole(e);
     setPointer(hole);
     if (drag) {
-      const part = circuit.parts.find((p) => p.id === drag.id);
-      if (!part || !hole) return;
-      const holes = drag.lead !== null ? part.at.map((h, i) => (i === drag.lead ? hole : h)) : shifted(part.at, drag.from, hole, columns);
-      setDrag({ ...drag, holes: hole === drag.from ? null : holes });
+      if (!hole) return;
+      const next = drag.lead !== null ? circuit.parts.map((p) => (p.id === drag.id ? { ...p, at: p.at.map((h, i) => (i === drag.lead ? hole : h)) } : p)) : movedTogether(circuit.parts, drag.picks, drag.from, hole, columns);
+      setDrag({ ...drag, next: hole === drag.from ? null : next });
       return onHover(null, { x: 0, y: 0 });
     }
     const id = tool ? null : partUnder(e);
@@ -491,8 +523,31 @@ export const Board: React.FC<{
   };
 
   const onPointerUp = (e: React.PointerEvent) => {
-    if (drag?.holes && ghostFits) onMove(drag.id, drag.holes);
-    else if (!drag?.holes && below.current && Math.hypot(e.clientX - below.current.x, e.clientY - below.current.y) < 4) onSelect(below.current.id);
+    if (lasso) {
+      const [[x1, x2], [y1, y2]] = [[lasso.from.x, lasso.to.x], [lasso.from.y, lasso.to.y]].map((ends) => ends.sort((a, b) => a - b));
+      const within = ({ x, y }: Point) => x >= x1 && x <= x2 && y >= y1 && y <= y2;
+      const found = circuit.parts.filter(here).flatMap((p) => {
+        if (p.kind === "WIRE") return p.at.flatMap((h, i) => (within(holeAt(h)) ? [`${p.id}:${i}`] : []));
+        return within(isOffBoard(p) ? places[p.id] : KINDS[p.kind].shape === "leads" ? middle(p, nudge[p.id]) : centre(p.at.map(holeAt))) ? [p.id] : [];
+      });
+      setLasso(null);
+      if (found.length) onPick(found, e.shiftKey);
+      else if (!e.shiftKey) onSelect(null);
+      return;
+    }
+    if (firstLead) {
+      const hole = toHole(e);
+      const pulled = hole !== firstLead;
+      // With a tool, letting go where it began leaves the other end for a second click.
+      if (!tool || (pulled && hole)) setFirstLead(null);
+      if (placing && hole && pulled && isFree(circuit, [firstLead, hole])) onPlace(placing, [firstLead, hole]);
+      else if (!tool && !pulled) onSelect(null);
+      return;
+    }
+    if (drag?.next && ghostFits) onMove(drag.next);
+    // A click on one of a group, rather than a drag, is for that one.
+    else if (drag && !drag.next && drag.picks === picks && toHole(e) === drag.from) onSelect(drag.id);
+    else if (!drag?.next && below.current && Math.hypot(e.clientX - below.current.x, e.clientY - below.current.y) < 4) onSelect(below.current.id);
     below.current = null;
     setDrag(null);
   };
@@ -513,6 +568,7 @@ export const Board: React.FC<{
   const legsIn = new Set(only ? circuit.parts.filter((p) => only.has(p.id)).flatMap((p) => p.at.map(stripOf)) : []);
   const shown = (p: Part) => !only || only.has(p.id) || (p.kind === "WIRE" && (inside.has(netlist.strips[stripOf(p.at[0])]) || p.at.some((h) => !/[+-]/.test(h) && legsIn.has(stripOf(h)))));
   const places = placesOf(parts, boardW);
+  const landed = drag?.next ? placesOf(drag.next, boardW) : places;
   const perf = surface !== "Breadboard";
   const soldered = perf ? joints(parts.filter(here)) : [];
   const under = (ends: [string, string]) => {
@@ -551,10 +607,17 @@ export const Board: React.FC<{
       viewBox={`${-SIDE} -8 ${boardW + 2 * SIDE} ${height}`}
       role="img"
       aria-label={`${surface}: ${circuit.name}`}
-      style={{ display: "block", width: fitted((boardW + 2 * SIDE) / height, 640, zoom), flexShrink: 0, margin: "auto", touchAction: tool || selected ? "none" : "auto", cursor: tool ? "crosshair" : "default" }}
+      style={{ display: "block", width: fitted((boardW + 2 * SIDE) / height, 640, zoom), flexShrink: 0, margin: "auto", touchAction: tool || selected || picks.length ? "none" : "auto", cursor: tool ? "crosshair" : "default" }}
       onPointerDown={onPointerDown}
       onPointerMove={onPointerMove}
       onPointerUp={onPointerUp}
+      onPointerCancel={() => {
+        setDrag(null);
+        setLasso(null);
+        setFirstLead(null);
+      }}
+      // Ctrl-click opens a menu on a Mac.
+      onContextMenu={(e) => e.ctrlKey && e.preventDefault()}
       onPointerLeave={() => {
         setPointer(null);
         onHover(null, { x: 0, y: 0 });
@@ -621,17 +684,22 @@ export const Board: React.FC<{
           <Halo part={selectedPart} place={places[selectedPart.id]} colour={colors.primary} nudge={nudge[selectedPart.id]} />
         </g>
       )}
+      {!motion && (
+        <g opacity={0.65} style={{ pointerEvents: "none" }}>
+          {parts.filter((p) => picks.includes(p.id)).map((p) => <Halo key={p.id} part={p} place={places[p.id]} colour={colors.primary} nudge={nudge[p.id]} />)}
+        </g>
+      )}
       {parts.map((p) => {
         const m = midway[p.id];
         const c = m && (m.scale !== 1 ? centre(p.at.map(holeAt)) : { x: 0, y: 0 });
-        const lit = m?.active || p.id === selected || p.id === hotPart || p.id === progress?.current.id;
+        const lit = m?.active || p.id === selected || picks.includes(p.id) || p.id === hotPart || p.id === progress?.current.id;
         const net = netlist.strips[stripOf(p.at[0])] ?? -1;
         const wire = heat?.nets ? shade(heat.nets[net] ?? 0) : heat ? "#a8a498" : wireColour(p, net, plus);
         return (
           <g
             key={p.id}
             data-part={p.id}
-            opacity={!shown(p) ? (flipped ? GHOST / 2 : GHOST) : !here(p) ? (flipped ? 0 : GHOST) : drag?.id === p.id && drag.holes ? 0.35 : flipped && !isOffBoard(p) ? (lit ? 0.7 : 0.3) : 1}
+            opacity={!shown(p) ? (flipped ? GHOST / 2 : GHOST) : !here(p) ? (flipped ? 0 : GHOST) : moved.some((o) => o.id === p.id) ? 0.35 : flipped && !isOffBoard(p) ? (lit ? 0.7 : 0.3) : 1}
             style={{ cursor: tool ? "crosshair" : "grab", filter: lit ? `drop-shadow(0 0 2.5px ${colors.primary}) drop-shadow(0 0 1px ${colors.primary})` : undefined, pointerEvents: tool ? "none" : undefined }}
           >
             <g opacity={heat && p.kind !== "WIRE" ? 0.6 : 1} style={{ filter: heat && p.kind !== "WIRE" ? "grayscale(1)" : undefined }}>
@@ -672,6 +740,14 @@ export const Board: React.FC<{
           const { x, y } = holeAt(h);
           return <circle key={h} data-lead={i} cx={x} cy={y} r={5} fill={colors.primary} stroke="#fff" strokeWidth={1.2} style={{ cursor: "move" }} />;
         })}
+      {/* Only the ends of wires that are selected, as the other may be staying behind. */}
+      {!motion && parts.flatMap((p) => p.at.filter((_, i) => picks.includes(`${p.id}:${i}`)).map((h) => {
+        const { x, y } = holeAt(h);
+        return <circle key={`${p.id} ${h}`} cx={x} cy={y} r={5} fill={colors.primary} stroke="#fff" strokeWidth={1.2} style={{ pointerEvents: "none" }} />;
+      }))}
+      <g opacity={0.7} style={{ pointerEvents: "none" }}>
+        {moved.map((p) => <PartView key={p.id} part={p} place={landed[p.id]} wire={wireColour(p, netlist.strips[stripOf(circuit.parts.find((o) => o.id === p.id)!.at[0])] ?? -1, plus)} />)}
+      </g>
       {progress?.current.at.map((h) => {
         const { x, y } = holeAt(h);
         return <circle key={h} cx={x} cy={y} r={6} fill="none" stroke={colors.primary} strokeWidth={2.2} style={{ pointerEvents: "none" }} />;
@@ -680,10 +756,16 @@ export const Board: React.FC<{
         const { x, y } = holeAt(h);
         return <circle key={i} cx={x} cy={y} r={5} fill="none" stroke={ghostFits ? colors.success : colors.danger} strokeWidth={2} style={{ pointerEvents: "none" }} />;
       })}
-      {ghost?.length === 2 && (
+      {!drag && ghost?.length === 2 && (
         <line
           x1={holeAt(ghost[0]).x} y1={holeAt(ghost[0]).y} x2={holeAt(ghost[1]).x} y2={holeAt(ghost[1]).y}
           stroke={ghostFits ? colors.success : colors.danger} strokeDasharray="4 3" strokeWidth={2} style={{ pointerEvents: "none" }}
+        />
+      )}
+      {lasso && (
+        <rect
+          x={Math.min(lasso.from.x, lasso.to.x)} y={Math.min(lasso.from.y, lasso.to.y)} width={Math.abs(lasso.to.x - lasso.from.x)} height={Math.abs(lasso.to.y - lasso.from.y)}
+          fill={colors.primary} fillOpacity={0.15} stroke={colors.primary} strokeWidth={1.5} strokeDasharray="5 4" style={{ pointerEvents: "none" }}
         />
       )}
       </g>

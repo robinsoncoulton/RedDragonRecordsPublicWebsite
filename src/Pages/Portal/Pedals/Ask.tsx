@@ -1,6 +1,6 @@
 import React from "react";
 import { createPortal } from "react-dom";
-import styled, { createGlobalStyle } from "styled-components";
+import styled, { createGlobalStyle, css } from "styled-components";
 import { designTokens, layoutBreakpoint } from "../../../DesignSystem";
 import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
@@ -10,7 +10,7 @@ import { FormStatus } from "../../Join/styles";
 import { ActionButton, Meta } from "../IndexList";
 import { TONES, compare, writeBrief } from "./brief";
 import { Problem, checkCircuit } from "./check";
-import { Plan, Step, titleOf } from "./edits";
+import { Plan, Step, namedIn, partsOf, titleOf } from "./edits";
 import { Readings, Sim } from "./engine";
 import type { Point } from "./measure";
 import type { Job, Result } from "./measure.worker";
@@ -128,7 +128,25 @@ const Asked = styled.p<ThemedElementProps>`
   border-radius: 1rem 1rem 0.25rem 1rem;
   background: ${({ theme }) => getColors(theme).primary}33;
 `;
+/** Something said about parts, which shows them on the drawings. */
+const pointer = css<ThemedElementProps>`
+  li[tabindex] {
+    cursor: pointer;
+    border-radius: ${designTokens.radius.sm};
+  }
+  li[tabindex]:hover,
+  li[tabindex]:focus {
+    outline: none;
+    background: ${({ theme }) => getColors(theme).primary}26;
+    box-shadow: 0 0 0 0.25rem ${({ theme }) => getColors(theme).primary}26;
+  }
+  li[tabindex]:focus-visible {
+    outline: ${designTokens.borderWidth.regular} solid ${({ theme }) => getColors(theme).primary};
+    outline-offset: 0.25rem;
+  }
+`;
 const Reply = styled.div<ThemedElementProps>`
+  ${pointer}
   display: grid;
   gap: 0.75rem;
 
@@ -290,10 +308,14 @@ export const Ask: React.FC<{
   moving: boolean;
   /** Changes the board, showing how. `id` is the part to look at. */
   onBoard: (parts: Part[], id: string | null) => void;
+  /** Parts that can be pointed out, on the board or still to be built. */
+  known: string[];
+  /** Points out parts on the drawings; none to stop. */
+  onPoint: (parts: string[]) => void;
   onClose: () => void;
   /** The lesson it's about, if there is one. */
   study?: Study;
-}> = ({ hidden, playing, listen, circuit, opened, netlist, rest, problems, sections, selected, moving, onBoard, onClose, study }) => {
+}> = ({ hidden, playing, listen, circuit, opened, netlist, rest, problems, sections, selected, moving, onBoard, known, onPoint, onClose, study }) => {
   const { theme } = useTheme();
   const [messages, setMessages] = React.useState<Message[]>([]);
   const [text, setText] = React.useState("");
@@ -303,6 +325,23 @@ export const Ask: React.FC<{
   const [running, setRunning] = React.useState<number | null>(null);
   /** The answer being written: what has come so far, how much of it is showing, and the rest once it's all here. */
   const [live, setLive] = React.useState<{ text: string; shown: number; answer?: Answer } | null>(null);
+  /** The parts being pointed out, by id with spaces between, and the ones to go back to when the mouse leaves. */
+  const [pointed, setPointed] = React.useState("");
+  const held = React.useRef("");
+  React.useEffect(() => {
+    if (!pointed) return;
+    onPoint(pointed.split(" "));
+    return () => onPoint([]);
+  }, [pointed, onPoint]);
+  /** Shows a list item's parts while the mouse is on it, or until you click elsewhere once it's clicked. */
+  const pointing = (find: () => string[]): React.LiHTMLAttributes<HTMLLIElement> => ({
+    tabIndex: 0,
+    title: "Show on the board and schematic",
+    onMouseEnter: () => setPointed(find().join(" ")),
+    onMouseLeave: () => setPointed(held.current),
+    onFocus: () => setPointed((held.current = find().join(" "))),
+    onBlur: () => setPointed((held.current = "")),
+  });
   const stop = React.useRef<AbortController>();
   const about = React.useRef<Circuit | null>(opened);
   React.useEffect(() => {
@@ -312,6 +351,7 @@ export const Ask: React.FC<{
     setError(null);
     setRunning(null);
     setLive(null);
+    setPointed((held.current = ""));
     return () => {
       about.current = null;
       stop.current?.abort();
@@ -359,9 +399,9 @@ export const Ask: React.FC<{
     try {
       const points = await measure(netlist);
       if (!current()) return;
-      const pointing = selected && netlist.parts.some((p) => p.id === selected) ? ` (I have ${selected} selected.)` : "";
+      const picked = selected && netlist.parts.some((p) => p.id === selected) ? ` (I have ${selected} selected.)` : "";
       const history = messages.slice(-REMEMBERED).map((m) => ({ role: m.role, text: said(m) }));
-      const answer = await pedals.ask([writeBrief(circuit.name, netlist, rest, problems, sections, points, listen()), study?.text].filter(Boolean).join("\n"), [...history, { role: "user", text: asked.text + pointing }], (more) => current() && setLive((l) => ({ text: (l?.text ?? "") + more, shown: l?.shown ?? 0 })), signal, study && (study.answered ? "answered" : "working"));
+      const answer = await pedals.ask([writeBrief(circuit.name, netlist, rest, problems, sections, points, listen()), study?.text].filter(Boolean).join("\n"), [...history, { role: "user", text: asked.text + picked }], (more) => current() && setLive((l) => ({ text: (l?.text ?? "") + more, shown: l?.shown ?? 0 })), signal, study && (study.answered ? "answered" : "working"));
       if (!current()) return;
       const plan = await planned(circuit, answer.steps);
       if (!current()) return;
@@ -421,7 +461,7 @@ export const Ask: React.FC<{
         <h3>{m.steps.length > 1 ? `${m.steps.length} changes to the board` : "Change to the board"}</h3>
         <ol>
           {m.steps.map((step, j) => (
-            <li key={j} data-done={j < at} aria-current={j === at && at < last ? "step" : undefined}>
+            <li key={j} data-done={j < at} aria-current={j === at && at < last ? "step" : undefined} {...(step.do !== "arrange" && pointing(() => partsOf(step, m.plan.boards, j, known)))}>
               <i aria-label={j < at ? "Done" : `Step ${j + 1}`}>{j < at ? "✓" : j + 1}</i>
               <div>
                 <strong>{titleOf(step, m.plan.boards, j)}</strong>
@@ -507,7 +547,13 @@ export const Ask: React.FC<{
             <Asked key={i} theme={theme}>{m.text}</Asked>
           ) : (
             <Reply key={i} theme={theme}>
-              <Prose text={m.reply} />
+              <Prose
+                text={m.reply}
+                item={(line) => {
+                  const ids = namedIn(line, known);
+                  return ids.length ? pointing(() => ids) : {};
+                }}
+              />
               {m.steps.length > 0 && steps(m, i)}
             </Reply>
           )

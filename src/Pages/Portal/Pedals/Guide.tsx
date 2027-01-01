@@ -14,8 +14,6 @@ const Panel = styled.section<ThemedElementProps>`
   align-items: start;
   margin-bottom: ${designTokens.spacing.lg};
   padding: ${designTokens.spacing.md} ${designTokens.spacing.lg};
-  /* Same height for every step, so the board below stays put. */
-  min-height: 9.5rem;
   box-sizing: border-box;
   border: ${designTokens.borderWidth.thin} solid ${({ theme }) => getColors(theme).primary};
   border-radius: ${designTokens.radius.md};
@@ -48,6 +46,35 @@ const Panel = styled.section<ThemedElementProps>`
     grid-template-columns: minmax(0, 1fr);
   }
 `;
+
+/** Every step in the same place with one showing, so it's always as tall as the tallest and the board below stays put. */
+const Stack = styled.div`
+  display: grid;
+
+  > * {
+    grid-area: 1 / 1;
+    min-width: 0;
+  }
+  > [aria-hidden] {
+    visibility: hidden;
+  }
+`;
+
+const Words: React.FC<{ step: Step; count: string }> = ({ step, count }) => {
+  const { theme } = useTheme();
+  return (
+    <>
+      <Meta theme={theme}>{count}</Meta>
+      <h2>{step.title}</h2>
+      <ul>
+        {step.leads.map((l, i) => (
+          <li key={i}>{l.name} → <strong>{l.hole}</strong></li>
+        ))}
+      </ul>
+      {step.note && <Meta theme={theme}>{step.note}</Meta>}
+    </>
+  );
+};
 
 const Slider = styled.div<ThemedElementProps>`
   position: relative;
@@ -87,6 +114,9 @@ export const Guide: React.FC<{ steps: Step[]; at: number; onStep: (at: number) =
   const step = steps[at];
   const last = at === steps.length - 1;
   const along = steps.length > 1 ? (at / (steps.length - 1)) * 100 : 0;
+
+  // Only worked out again when the circuit changes, as the page redraws all the time while it plays.
+  const room = React.useMemo(() => steps.map((s) => <div key={s.part.id} aria-hidden="true"><Words step={s} count="Step" /></div>), [steps]);
 
   /** The tooltip stays a moment after the last jump. */
   const [moving, setMoving] = React.useState(false);
@@ -141,20 +171,15 @@ export const Guide: React.FC<{ steps: Step[]; at: number; onStep: (at: number) =
       onPointerUp={() => (touch.current = null)}
       onPointerCancel={() => (touch.current = null)}
     >
-      <div aria-live="polite">
-        <Meta theme={theme}>{`Step ${at + 1} of ${steps.length}`}</Meta>
-        <h2>{step.title}</h2>
-        <ul>
-          {step.leads.map((l, i) => (
-            <li key={i}>{l.name} → <strong>{l.hole}</strong></li>
-          ))}
-        </ul>
-        {step.note && <Meta theme={theme}>{step.note}</Meta>}
-      </div>
+      <Stack>
+        {room}
+        <div aria-live="polite"><Words step={step} count={`Step ${at + 1} of ${steps.length}`} /></div>
+      </Stack>
       <nav aria-label="Steps">
         <ActionButton theme={theme} type="button" disabled={at === 0} onClick={() => onStep(at - 1)}>Back</ActionButton>
         <ActionButton theme={theme} type="button" $solid onClick={() => (last ? onClose() : onStep(at + 1))}>{last ? "Done" : "Next"}</ActionButton>
-        {!last && <ActionButton theme={theme} type="button" onClick={onClose}>Close guide</ActionButton>}
+        {/* Keeps its place on the last step, or the words beside it would wrap differently. */}
+        <ActionButton theme={theme} type="button" style={{ visibility: last ? "hidden" : undefined }} onClick={onClose}>Close guide</ActionButton>
         {onBuild && <ActionButton theme={theme} type="button" title="Start with an empty board and the parts, and wire it up from the schematic" onClick={onBuild}>Build it yourself</ActionButton>}
       </nav>
       <Slider theme={theme}>

@@ -25,11 +25,13 @@ import { LESSONS } from "./lessons";
 import { jobOf } from "./jobs";
 import type { Layout } from "./layout";
 import { Menu } from "./Menu";
+import { PanZoom } from "./PanZoom";
 import { EXAMPLES, Pedalboard } from "./Pedalboard";
 import { planRig, knobsFrom, onlyTurned } from "./rig";
 import { Chassis } from "./Chassis";
 import { Checks, Inspector, Sections } from "./Inspector";
-import { sectionsOf } from "./sections";
+import { Sim } from "./engine";
+import { Section, hueOf, sectionsOf } from "./sections";
 import type { Tidied } from "./tidy.worker";
 import { Monitor } from "./Monitor";
 import { PartsList } from "./PartsList";
@@ -38,9 +40,11 @@ import { Schematic, SymbolIcon } from "./Schematic";
 import { describeSignal } from "./signal";
 import { Dis, disOf, loadDi, loadFile } from "./guitar";
 import { addedPart, buildSteps } from "./steps";
+import { Groups, assigned, endsAt, partsIn, picksOf, sameWires, toggled } from "./group";
+import { KEYS, Spec, keyOf, nextType, taperFor, typeValue } from "./hotkeys";
 import { HEATS, HeatKind, glowOf, heatOf, legend } from "./heat";
 import { buildNetlist, swapModel } from "./netlist";
-import { Circuit, KINDS, Kind, Part, nextId, shoppingList } from "./parts";
+import { Circuit, KINDS, Kind, MODELS, Part, nextId, shoppingList, specOf } from "./parts";
 import { PedalPlayer, SAMPLE_RATE } from "./player";
 import { BLANK, PRESETS } from "./presets";
 import type { FromWorker } from "./render.worker";
@@ -49,6 +53,15 @@ import { Quiet, control } from "./styles";
 const PLACES: [string, string] = ["Workshop", "Learn"];
 const VIEWS: [string, string] = ["Board", "Schematic"];
 const BOTH = "Side by side";
+/** Everything the mouse and keyboard do to the drawings. */
+const CONTROLS: [title: string, rows: [keys: string, does: string][]][] = [
+  ["Look around", [["Wheel or pinch", "Zoom"], ["Right-drag or two fingers", "Move around"], ["Point", "Measure"]]],
+  ["Select", [["Click", "One part. On the board, again for the one underneath"], ["Drag a box", "Several, and either end of a wire"], ["Shift", "Add or take away"], ["⌘ or Ctrl-click", "All of a kind"], ["Click a section", "All its parts; with Shift, several sections"], ["Esc", "Nothing"]]],
+  ["Change", [["Drag", "Move what's selected, or one end of a part on the board"], ["Drag from a power rail", "Pull out a wire"], ["Arrows", "Nudge on the schematic, once you've clicked it"], ["Delete", "Remove from the board"], ["⌘Z or Ctrl+Z", "Undo; with Shift, redo"]]],
+  ["Add", [["The letter on a part", "Pick it up; again for another type"], ["Numbers", "Its value, such as 4k7 or 22n"], ["A, B or C", "A pot's taper"]]],
+  ["Control groups", [["⌘ or Ctrl + number", "Make one"], ["Number", "Select it"], ["Shift + number", "Add to it"], ["Ctrl + Shift + number", "Add to it, and take from the others"]]],
+];
+const BUILDING: typeof CONTROLS[number] = ["On the schematic you're building", [["Click a part", "Pick it up to place"], ["Drag a part or wire", "Lay the drawing out your way"], ["Shift and drag a box", "Select several to move"], ["Drag off the parts", "Move around"]]];
 /** Room for both views at a readable size; laptops switch between them. */
 const WIDE = 1800;
 /** Room for the parts list on the same row too. */
@@ -88,9 +101,13 @@ interface Plan {
   opened: Circuit;
   dirty: boolean;
 }
+/** The board at some point, and how the schematic it's being built from was laid out then. */
+interface Moment extends Circuit {
+  copy?: Layout;
+}
 const BUILD = "pedal-build";
 /** One under way, so a reload doesn't lose it. In this tab only, like the open lesson. */
-const lastBuild = (): { plan: Plan; source: string; circuit: Circuit; dirty: boolean } | null => {
+const lastBuild = (): { plan: Plan; source: string; circuit: Circuit; dirty: boolean; copy?: Layout } | null => {
   try {
     return JSON.parse(sessionStorage.getItem(BUILD) ?? "null");
   } catch {
@@ -221,8 +238,16 @@ const Palette = styled.div<ThemedElementProps>`
   select {
     ${control}
   }
+  kbd {
+    position: absolute;
+    top: 0.2rem;
+    right: 0.3rem;
+    font: 600 0.625rem/1 system-ui, sans-serif;
+    opacity: 0.55;
+  }
   > button,
   > details > summary {
+    position: relative;
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -272,6 +297,38 @@ const Tool: React.FC<{ d: string }> = ({ d }) => (
   <svg viewBox="0 0 24 20" aria-hidden fill="none" stroke="currentColor" strokeWidth={1.1} strokeLinecap="round" strokeLinejoin="round"><path d={d} /></svg>
 );
 
+const Controls = styled.div<ThemedElementProps>`
+  display: grid;
+  gap: ${designTokens.spacing.md};
+  max-height: 60vh;
+  overflow-y: auto;
+
+  h3 {
+    margin: 0 0 ${designTokens.spacing.xs};
+    font-size: ${designTokens.fontSize.sm};
+    font-weight: 700;
+  }
+  dl {
+    display: grid;
+    grid-template-columns: 6.5rem minmax(0, 1fr);
+    gap: ${designTokens.spacing.xs} ${designTokens.spacing.sm};
+    margin: 0;
+  }
+  /* The site sets a size on every element, so it isn't inherited. */
+  dt,
+  dd {
+    font-size: ${designTokens.fontSize.xs};
+    line-height: 1.35;
+  }
+  dt {
+    font-weight: 600;
+  }
+  dd {
+    margin: 0;
+    color: ${({ theme }) => getColors(theme).textMuted};
+  }
+`;
+
 const Blocks = styled.ul<ThemedElementProps>`
   display: grid;
   gap: ${designTokens.spacing.sm};
@@ -288,7 +345,7 @@ const Blocks = styled.ul<ThemedElementProps>`
   }
 `;
 
-const Sheet = styled.div<ThemedElementProps>`
+const Sheet = styled(PanZoom)<ThemedElementProps>`
   /* As tall as fits under the controls, so the whole drawing is in view. */
   --tall: max(24rem, calc(100vh - 32rem));
   display: flex;
@@ -339,12 +396,15 @@ const Pedals: React.FC = () => {
   const [source, setSource] = React.useState(begun?.source ?? (first ? `learn:${first.id}` : FIRST));
   const [circuit, setCircuit] = React.useState<Circuit>(begun?.circuit ?? (first ? { name: first.title, parts: first.parts } : PRESETS[0]));
   const [opened, setOpened] = React.useState<Circuit>(circuit);
-  const [past, setPast] = React.useState<Circuit[]>([]);
+  const [past, setPast] = React.useState<Moment[]>([]);
   /** What was undone, newest last, for Redo: whole circuits, or places on the schematic. */
-  const [undone, setUndone] = React.useState<({ circuit: Circuit } | { layout: Layout })[]>([]);
+  const [undone, setUndone] = React.useState<({ circuit: Moment } | { layout: Layout })[]>([]);
   const [dirty, setDirty] = React.useState(begun?.dirty ?? false);
   /** Schematic placings since it was last saved, newest last. */
   const [layouts, setLayouts] = React.useState<Layout[]>([]);
+  /** Where things have been moved to on a schematic to build from, which is otherwise only to look at, and what's selected on it. */
+  const [copy, setCopy] = React.useState<Layout | undefined>(begun?.copy);
+  const [copyPicks, setCopyPicks] = React.useState<string[]>([]);
   const [asking, setAsking] = React.useState(false);
   const [wide, setWide] = React.useState(() => window.matchMedia(`(min-width: ${WIDE}px)`).matches);
   const [chosen, setView] = React.useState<string>(BOTH);
@@ -355,6 +415,8 @@ const Pedals: React.FC = () => {
   const [motion, setMotion] = React.useState<Part[] | null>(null);
   const moving = motion === circuit.parts && view !== VIEWS[1];
   const [zoom, setZoom] = React.useState(1);
+  /** The same for a schematic to build from, which the slider leaves alone. */
+  const [copyZoom, setCopyZoom] = React.useState(1);
   const [surface, setSurface] = React.useState<Surface>("Breadboard");
   const [heatKind, setHeatKind] = React.useState<HeatKind>("Off");
   /** Where in the signal a new block goes. */
@@ -362,12 +424,25 @@ const Pedals: React.FC = () => {
   const [tool, setTool] = React.useState<Kind | null>(null);
   /** The piece of a lesson's kit being placed, if that's where the tool came from. */
   const [piece, setPiece] = React.useState<Part | null>(null);
+  /** What was typed or chosen for it before putting it down. */
+  const [spec, setSpec] = React.useState<Spec>({});
+  const inHand = ({ typed, ...set }: Spec) => set;
   const take = (kind: Kind, from: Part | null = null) => {
     const same = tool === kind && piece?.id === from?.id;
     setTool(same ? null : kind);
     setPiece(same ? null : from);
+    setSpec({});
   };
-  const [selected, setSelected] = React.useState<string | null>(null);
+  /** The one part selected, or several things together, never both. */
+  const [selected, setOne] = React.useState<string | null>(null);
+  const [picked, setPicks] = React.useState<string[]>([]);
+  const setSelected = React.useCallback((id: string | null) => {
+    setOne(id);
+    setPicks([]);
+    setCopyPicks([]);
+  }, []);
+  /** As in StarCraft II, by the number key. Only until another pedal is opened. */
+  const [groups, setGroups] = React.useState<Groups>({});
   const [hover, setHover] = React.useState<Hover>(null);
   const [pointer, setPointer] = React.useState({ x: 0, y: 0 });
   const [error, setError] = React.useState<string | null>(null);
@@ -400,10 +475,10 @@ const Pedals: React.FC = () => {
   const kit = React.useMemo(() => (plan ? toBuild(plan.circuit.parts).kit : lesson ? kitOf(lesson) : []), [plan, lesson]);
   React.useEffect(() => {
     try {
-      if (plan) sessionStorage.setItem(BUILD, JSON.stringify({ plan, source, circuit, dirty }));
+      if (plan) sessionStorage.setItem(BUILD, JSON.stringify({ plan, source, circuit, dirty, copy }));
       else sessionStorage.removeItem(BUILD);
     } catch {}
-  }, [plan, source, circuit, dirty]);
+  }, [plan, source, circuit, dirty, copy]);
   const [done, setDone] = React.useState(loadDone);
   const finish = React.useCallback((id: string) => setDone((ids) => (ids.includes(id) ? ids : [...ids, id])), []);
   React.useEffect(() => {
@@ -426,40 +501,75 @@ const Pedals: React.FC = () => {
   const rest = useResting(netlist);
   const problems = React.useMemo(() => checkCircuit(netlist, rest), [netlist, rest]);
   const sections = React.useMemo(() => sectionsOf(netlist, rest), [netlist, rest]);
-  const [pointed, setPointed] = React.useState<string | null>(null);
-  const [pinned, setPinned] = React.useState<string | null>(null);
-  const section = sections.find((s) => s.name === pointed) ?? sections.find((s) => s.name === pinned);
-  /** Parts picked out in the schematic. Everything else steps back, unless a section is being pointed at. */
-  const [picks, setPicks] = React.useState<string[]>([]);
+  /** What's selected together and still there. */
+  const picks = React.useMemo(() => picksOf(picked, circuit.parts), [picked, circuit.parts]);
+  const pickedParts = React.useMemo(() => partsIn(picks), [picks]);
   /** The schematic to be built, by a lesson or by choice, and how much of it is on the board. */
   const wanted = React.useMemo(() => plan?.circuit ?? (lesson?.drawn ? { name: lesson.title, parts: withParts(lesson, lesson.answer) } : null), [plan, lesson]);
   const target = React.useMemo(() => wanted && buildNetlist(wanted), [wanted]);
   const joints = React.useMemo(() => target && jointsMade(target, netlist), [target, netlist]);
+  /** The sections to show: those of the schematic being built, before any of it is on the board. */
+  const stages = React.useMemo(() => (target ? sectionsOf(target, new Sim(target, 48000).resting()) : sections), [target, sections]);
+  const [pointed, setPointed] = React.useState<string | null>(null);
+  const section = stages.find((s) => s.name === pointed);
+  const [hued, setHued] = React.useState(false);
+  /** The heatmap colours the schematic too, though never one being built from. */
+  const canHue = heatKind === HEATS[0] || !!target;
+  const tints = React.useMemo(
+    () => (hued && canHue ? new Map(stages.flatMap((s, i) => s.parts.map((id): [string, string] => [id, `hsl(${hueOf(i)}, ${theme === "dark" ? "75%, 76%" : "65%, 36%"})`])).reverse()) : undefined),
+    [hued, canHue, stages, theme]
+  );
   const inPlace = React.useMemo(() => (target ? partsMade(target, netlist) : undefined), [target, netlist]);
   const wantedParts = target?.parts.filter((p) => !isGiven(p)) ?? [];
   const [whole, partly] = [true, false].map((all) => wantedParts.filter((p) => inPlace?.get(p.id) === all).length);
   const built = !!joints && whole === wantedParts.length && joints.made.size === joints.all;
-  /** What the number being edited in a lesson's calculator stands for. */
+  /** What the number being edited in a lesson's calculator stands for, or the assistant's step is about. */
   const [meant, setMeant] = React.useState<string[]>([]);
-  const meantOnly = React.useMemo(() => (meant.length ? new Set(meant) : null), [meant]);
+  const copyOnly = React.useMemo(() => {
+    const parts = meant.length ? meant : section?.parts;
+    return parts ? new Set(parts) : null;
+  }, [meant, section]);
   /** The one to look at, if it's in the drawing. */
   const present = meant.find((id) => (target ?? netlist).parts.some((p) => p.id === id));
   const absent = meant.filter((id) => !circuit.parts.some((p) => p.id === id));
   const only = React.useMemo(() => {
-    const there = meant.filter((id) => netlist.parts.some((p) => p.id === id));
-    const parts = there.length ? there : pointed ? section?.parts : picks.length ? picks : section?.parts;
-    return parts ? new Set(parts) : null;
-  }, [meant, netlist, pointed, picks, section]);
-  /** Choosing one of the picked parts keeps the rest picked. */
-  const select = (id: string | null) => {
-    setSelected(id);
-    if (!id || !picks.includes(id)) setPicks([]);
+    const there = [meant, section?.parts ?? []].map((ids) => ids.filter((id) => netlist.parts.some((p) => p.id === id))).find((ids) => ids.length);
+    return there ? new Set(there) : null;
+  }, [meant, netlist, section]);
+  const held = picks.length ? picks : selected ? picksOf([selected], circuit.parts) : [];
+  const choose = (next: string[]) => {
+    const [id, ...more] = partsIn(next);
+    const one = !!id && !more.length && next.length === picksOf([id], circuit.parts).length;
+    setOne(one ? id : null);
+    setPicks(one ? [] : next);
+    setCopyPicks([]);
   };
-  const pick = (ids: string[], add: boolean) => {
-    const before = picks.length ? picks : selected ? [selected] : [];
-    const one = ids.length === 1 && before.includes(ids[0]);
-    setPicks(!add ? ids : one ? before.filter((id) => id !== ids[0]) : Array.from(new Set([...before, ...ids])));
-    setSelected(null);
+  /** `along`: ends of wires that come and go with them. */
+  const pick = (ids: string[], add: boolean, along: string[] = []) => {
+    const next = picksOf(ids, circuit.parts);
+    choose(add ? toggled(held, next, along) : toggled([], next, along));
+  };
+  /** Clicking a section that's all there is to the selection lets go of it. */
+  const pickSection = ({ parts }: Section, add: boolean) => {
+    const along = endsAt(parts, circuit.parts);
+    const all = [...picksOf(parts, circuit.parts), ...along];
+    setTool(null);
+    // So that what's selected shows among the rest.
+    setPointed(null);
+    if (target) {
+      const alone = copyPicks.length === parts.length && parts.every((id) => copyPicks.includes(id));
+      const next = toggled(add || alone ? copyPicks : [], parts);
+      // The same on the board, as far as it's there.
+      choose([...picksOf(next, circuit.parts), ...endsAt(next, circuit.parts)]);
+      return setCopyPicks(next);
+    }
+    pick(parts, add || (all.length === held.length && all.every((p) => held.includes(p))), along);
+  };
+  const recall = (key: string) => {
+    const group = picksOf(groups[key] ?? [], circuit.parts);
+    if (!group.length) return;
+    setTool(null);
+    choose(group);
   };
   const job = React.useMemo(() => (selected ? jobOf(selected, netlist, rest) : null), [selected, netlist, rest]);
   const battery = rest.probes.findIndex((p) => circuit.parts.some((b) => b.id === p.partId && b.kind === "BAT"));
@@ -585,12 +695,14 @@ const Pedals: React.FC = () => {
 
   const now = React.useRef(circuit);
   now.current = circuit;
+  const copyNow = React.useRef(copy);
+  copyNow.current = copy;
   /** `sameStep`: part of the previous edit (a value being swept), so Undo skips it. It always skips knobs and switches. */
   const edit = (parts: Part[], sameStep = false) => {
     // Through the ref, as tidying finishes some seconds after it was asked for.
     const { current } = now;
     if (!onlyTurned(current.parts, parts)) {
-      if (!sameStep) setPast((p) => [...p.slice(1 - HISTORY), current]);
+      if (!sameStep) setPast((p) => [...p.slice(1 - HISTORY), { ...current, copy: copyNow.current }]);
       setUndone([]);
     }
     setCircuit({ ...current, parts });
@@ -607,17 +719,19 @@ const Pedals: React.FC = () => {
     lastKnob.current = null;
     edit(swapModel(circuit, id, model));
   };
-  const remove = (id: string) => {
+  const remove = (...ids: string[]) => {
     lastKnob.current = null;
-    edit(circuit.parts.filter((p) => p.id !== id));
+    edit(circuit.parts.filter((p) => !ids.includes(p.id)));
     setSelected(null);
     setHover(null);
   };
   const place = (kind: Kind, at: string[]) => {
     lastKnob.current = null;
     // shortcut: a block's parts may take the names of pieces still in the kit, which then count as used; name them apart if that gets in the way.
-    const id = piece?.id ?? nextId([...circuit.parts, ...kit], kind);
-    edit([...circuit.parts, piece ? { ...piece, at } : fresh(kind, id, at)]);
+    // A wire pulled from a rail comes with no tool, and the last piece taken may not have been put back.
+    const from = tool ? piece : null;
+    const id = from?.id ?? nextId([...circuit.parts, ...kit], kind);
+    edit([...circuit.parts, from ? { ...from, at } : { ...fresh(kind, id, at), ...(tool && inHand(spec)) }]);
     setSelected(id);
     // Wires usually come in runs; other parts one at a time.
     if (kind !== "WIRE") take(kind, piece);
@@ -630,6 +744,12 @@ const Pedals: React.FC = () => {
     edit(result.parts);
     setTool(null);
     setSelected(result.added[0]);
+  };
+  /** Before the board is laid out again. */
+  const keepWires = (next: Part[]) => {
+    const before = now.current.parts;
+    setPicks((all) => sameWires(all, before, next));
+    setGroups((all) => Object.fromEntries(Object.entries(all).map(([key, group]) => [key, sameWires(group, before, next)])));
   };
   const [tidying, setTidying] = React.useState(false);
   const [tidied, setTidied] = React.useState<string | null>(null);
@@ -664,6 +784,7 @@ const Pedals: React.FC = () => {
     lastKnob.current = null;
     // A knob may have been turned meanwhile, so take only the places.
     const laid = best.parts.map((p) => ({ ...(now.current.parts.find((o) => o.id === p.id && o.kind !== "WIRE") ?? p), at: p.at }));
+    keepWires(laid);
     edit(laid);
     setTidied("Same circuit, laid out like the schematic. Undo puts it back.");
   };
@@ -680,7 +801,8 @@ const Pedals: React.FC = () => {
     if (savedId && !dirty) save(false, parts);
   };
   /** A board from before or after, with the knobs left where they are now. */
-  const goBackTo = ({ name, parts }: Circuit) => {
+  const goBackTo = ({ name, parts, copy }: Moment) => {
+    setCopy(copy);
     lastKnob.current = null;
     setCircuit({ name, parts: knobsFrom(circuit.parts, parts) });
     setTidied(null);
@@ -691,13 +813,19 @@ const Pedals: React.FC = () => {
     setLayouts((all) => (next ? [...all.slice(1 - HISTORY), next] : []));
     setUndone([]);
   };
+  /** The same for one being built from, or back to how it came. Undone in turn with what's done to the board. */
+  const drawCopyAs = (next: Layout | undefined) => {
+    setPast([...past.slice(1 - HISTORY), { ...circuit, copy }]);
+    setUndone([]);
+    setCopy(next);
+  };
   const undo = () => {
     if (layouts.length) {
       setUndone([...undone, { layout: layouts[layouts.length - 1] }]);
       return setLayouts(layouts.slice(0, -1));
     }
     if (!past.length) return;
-    setUndone([...undone, { circuit }]);
+    setUndone([...undone, { circuit: { ...circuit, copy } }]);
     goBackTo(past[past.length - 1]);
     setPast(past.slice(0, -1));
   };
@@ -706,7 +834,7 @@ const Pedals: React.FC = () => {
     if (!next) return;
     setUndone(undone.slice(0, -1));
     if ("layout" in next) return setLayouts([...layouts, next.layout]);
-    setPast([...past, circuit]);
+    setPast([...past, { ...circuit, copy }]);
     goBackTo(next.circuit);
   };
 
@@ -720,30 +848,51 @@ const Pedals: React.FC = () => {
         e.preventDefault();
         return key === "y" || e.shiftKey ? redo() : undo();
       }
+      const typing = (target as Element).closest("input:not([type=range], [type=checkbox]), select, textarea");
+      if (!command && !e.altKey && !typing) {
+        const set = tool && !piece && (typeValue(tool, spec, e.key) ?? (tool === "POT" && taperFor(e.key) ? { ...spec, model: taperFor(e.key) } : null));
+        if (set) {
+          e.preventDefault();
+          return setSpec(set);
+        }
+        const kind = KEYS[key];
+        if (kind && !e.repeat) {
+          const again = tool === kind;
+          // A lesson or a build has its own pieces, and only some lessons let you use others.
+          const spare = kit.filter((p) => p.kind === kind && !circuit.parts.some((o) => o.id === p.id));
+          const any = kind === "WIRE" || !(plan || (lesson && !lesson.open));
+          if (!spare.length && !any) return;
+          e.preventDefault();
+          if (view === VIEWS[1]) setView(VIEWS[0]);
+          if (!spare.length && again && !piece) return setSpec(nextType(kind, spec, e.shiftKey ? -1 : 1));
+          setTool(kind);
+          setPiece(spare.length ? spare[(spare.findIndex((p) => again && p.id === piece?.id) + 1) % spare.length] : null);
+          return setSpec({});
+        }
+      }
+      const digit = /^Digit(\d)$/.exec(e.code)?.[1];
+      if (digit && !e.altKey && !typing) {
+        e.preventDefault();
+        if (!command && !e.shiftKey) recall(digit);
+        else if (held.length) setGroups(assigned(groups, digit, held, !command ? "add" : e.shiftKey ? "steal" : "set"));
+        return;
+      }
       if ((target as Element).closest("input, select, textarea")) return;
       if (e.key === "Escape") {
         setTool(null);
         setSelected(null);
-        setPinned(null);
-        setPicks([]);
-      } else if ((e.key === "Delete" || e.key === "Backspace") && selected) {
+      } else if (e.key === "Delete" || e.key === "Backspace") {
+        // A wire with one end selected belongs to what's staying too.
+        const whole = pickedParts.filter((id) => picksOf([id], circuit.parts).every((p) => picks.includes(p)));
+        const ids = selected ? [selected] : whole;
+        if (!ids.length) return;
         e.preventDefault();
-        remove(selected);
+        remove(...ids);
       }
     };
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   });
-  // Browsers send a trackpad pinch as a wheel turn with Ctrl held. Over the drawings it zooms them, not the whole page.
-  React.useEffect(() => {
-    const onPinch = (e: WheelEvent) => {
-      if (!e.ctrlKey || !views.current?.contains(e.target as Node)) return;
-      e.preventDefault();
-      setZoom((z) => Math.min(6, Math.max(1, z * Math.exp(-e.deltaY / 100))));
-    };
-    window.addEventListener("wheel", onPinch, { passive: false });
-    return () => window.removeEventListener("wheel", onPinch);
-  }, []);
   React.useEffect(() => {
     if (!unsaved) return;
     const warn = (e: BeforeUnloadEvent) => {
@@ -757,8 +906,7 @@ const Pedals: React.FC = () => {
   const show = (key: string, next: Circuit) => {
     lastKnob.current = null;
     setSource(key);
-    setPinned(null);
-    setPicks([]);
+    setGroups({});
     stopTidying();
     setTidied(null);
     setCircuit(next);
@@ -772,6 +920,14 @@ const Pedals: React.FC = () => {
     setTool(null);
     setStep(null);
     setPlan(null);
+    setCopy(undefined);
+    setCopyPicks([]);
+  };
+  /** The pedal takes on the drawing as it was tidied while building, to save or not. */
+  const keepDrawing = () => {
+    setLayouts(copy ? [copy] : []);
+    setCopy(undefined);
+    setCopyPicks([]);
   };
   const buildIt = () => {
     show("build", { name: circuit.name, parts: toBuild(circuit.parts).given });
@@ -785,12 +941,14 @@ const Pedals: React.FC = () => {
       setSource("new");
     }
     setPlan(null);
+    keepDrawing();
   };
   const stopBuilding = () => {
     if (!plan || (dirty && !window.confirm(`Go back to the original ${plan.circuit.name}? What you've built isn't saved.`))) return;
     show(plan.source, plan.circuit);
     setOpened(plan.opened);
     setDirty(plan.dirty);
+    keepDrawing();
   };
   const open = (key: string) => {
     if (unsaved && !window.confirm("Leave this pedal without saving your changes?")) return;
@@ -855,7 +1013,7 @@ const Pedals: React.FC = () => {
     setTool(null);
     setSelected(id);
     views.current?.scrollIntoView({ block: "nearest", behavior: "smooth" });
-  }, []);
+  }, [setSelected]);
   const tracks = dis?.tracks ?? [];
   const warning =
     !playing
@@ -899,11 +1057,14 @@ const Pedals: React.FC = () => {
       moving={moving}
       onBoard={(parts, id) => {
         lastKnob.current = null;
+        keepWires(parts);
         edit(parts);
         setMotion(parts);
         if (view === VIEWS[1]) setView(VIEWS[0]);
         reveal(id);
       }}
+      known={[...netlist.parts, ...(target?.parts ?? [])].map((p) => p.id)}
+      onPoint={setMeant}
       onClose={() => setAsking(false)}
       study={study}
     />
@@ -911,27 +1072,33 @@ const Pedals: React.FC = () => {
   /** The schematic to build from. Clicking a part on it picks that part up. */
   const toCopy = (size: number) => target && (
     <Schematic
-      layout={undefined}
-      onArrange={ignore}
+      layout={copy}
+      onArrange={drawCopyAs}
       name={`${wanted!.name}, to build`}
       netlist={target}
-      selected={piece?.id ?? selected}
+      selected={copyPicks.length ? null : piece?.id ?? selected}
+      picks={copyPicks}
       hover={null}
       heat={null}
       progress={null}
-      only={meantOnly}
+      only={copyOnly}
+      tints={tints}
       made={joints?.made}
       placed={inPlace}
       zoom={size}
       onSelect={(id) => {
+        setCopyPicks([]);
         const spare = kit.find((p) => p.id === id);
-        if (!spare || circuit.parts.some((p) => p.id === id)) return select(id);
+        if (!spare || circuit.parts.some((p) => p.id === id)) return setSelected(id);
         take(spare.kind, spare);
       }}
-      onPick={ignore}
+      onPick={(ids, add) => setCopyPicks(toggled(add ? copyPicks : [], ids))}
       onHover={ignore}
     />
   );
+  /** The part in hand, and what the keyboard can do to it. */
+  const holding = tool && [KINDS[tool].label, lesson?.find && piece && piece.id in lesson.find ? "" : specOf(piece ?? { ...fresh(tool, tool, []), ...inHand(spec) })].filter(Boolean).join(", ");
+  const hints = !tool || piece ? "" : `${KINDS[tool].unit ? `Type a value${tool === "C" ? ", such as 22n" : tool === "R" || tool === "POT" ? ", such as 4k7" : ""}. ` : ""}${tool === "POT" ? "A, B or C sets its taper. " : tool === "C" || (MODELS[tool]?.length ?? 0) > 1 ? `${keyOf(tool)} again for another type. ` : ""}`;
   const progressNote = joints && `${whole} of ${wantedParts.length} parts finished${partly ? `, ${partly} more partly joined` : ""}, and ${joints.made.size} of ${joints.all} connections. Click a part on the drawing to pick it up, then click the board.`;
   return (
     <Page wide>
@@ -1056,8 +1223,8 @@ const Pedals: React.FC = () => {
                 onPoint={setMeant}
                 drawing={
                   <>
-                    <Drawing theme={theme}>
-                      <Schematic layout={target ? undefined : layout} onArrange={ignore} name={target ? lesson.title : circuit.name} netlist={target ?? netlist} selected={present ?? (target ? null : selected)} hover={target ? null : hover} heat={null} progress={null} only={target ? meantOnly : only} made={joints?.made} placed={inPlace} zoom={present && (target ?? netlist).parts.length > 10 ? 2.2 : 1} onSelect={ignore} onPick={ignore} onHover={ignore} />
+                    <Drawing theme={theme} zoom={copyZoom} onZoom={setCopyZoom} grab>
+                      <Schematic layout={target ? copy : layout} onArrange={ignore} name={target ? lesson.title : circuit.name} netlist={target ?? netlist} selected={present ?? (target ? null : selected)} hover={target ? null : hover} heat={null} progress={null} only={target ? copyOnly : only} tints={tints} made={joints?.made} placed={inPlace} zoom={copyZoom * (present && (target ?? netlist).parts.length > 10 ? 2.2 : 1)} onSelect={ignore} onPick={ignore} onHover={ignore} />
                     </Drawing>
                     <Meta theme={theme} role="status">{absent.length ? `${absent.join(" and ")} ${absent.length > 1 ? "aren't" : "isn't"} on the board yet.` : ""}</Meta>
                   </>
@@ -1103,10 +1270,28 @@ const Pedals: React.FC = () => {
                   ))}
                 </select>
               )}
+              {(view !== VIEWS[0] || target) && <Quiet theme={theme} type="button" aria-pressed={hued} disabled={!canHue} title="Give each section's parts a colour of their own on the schematic" onClick={() => setHued(!hued)}>Section colours</Quiet>}
               <label>
                 Zoom
                 <input type="range" min={1} max={6} step={0.1} value={zoom} onChange={(e) => setZoom(Number(e.target.value))} />
               </label>
+              <Menu label="Controls">
+                <Controls theme={theme}>
+                  {[...(target ? [BUILDING] : []), ...CONTROLS].map(([title, rows]) => (
+                    <section key={title}>
+                      <h3>{title}</h3>
+                      <dl>
+                        {rows.map(([keys, does]) => (
+                          <React.Fragment key={keys}>
+                            <dt>{keys}</dt>
+                            <dd>{does}</dd>
+                          </React.Fragment>
+                        ))}
+                      </dl>
+                    </section>
+                  ))}
+                </Controls>
+              </Menu>
             </Row>
             {view !== VIEWS[1] && !lesson?.options && (
               <>
@@ -1132,9 +1317,11 @@ const Pedals: React.FC = () => {
                 <Palette theme={theme} role="group" aria-label="Add a part">
                   {(plan || (lesson && !lesson.open) ? PALETTE.slice(0, 1) : PALETTE).map((kind) => {
                     const name = SHORT[kind] ?? KINDS[kind].label;
-                    const part = fresh(kind, kind, []);
+                    const chosen = tool === kind && !piece;
+                    const part = { ...fresh(kind, kind, []), ...(chosen && inHand(spec)) };
                     return (
-                      <Quiet key={kind} theme={theme} type="button" aria-pressed={tool === kind && !piece} title={`${KINDS[kind].label}. ${KINDS[kind].about}`} onClick={() => take(kind)}>
+                      <Quiet key={kind} theme={theme} type="button" aria-pressed={chosen} aria-keyshortcuts={keyOf(kind)} title={`${KINDS[kind].label} (${keyOf(kind)}). ${KINDS[kind].about}`} onClick={() => take(kind)}>
+                        <kbd aria-hidden>{keyOf(kind)}</kbd>
                         <span><SymbolIcon part={part} /><PartIcon part={part} /></span>
                         {name}
                       </Quiet>
@@ -1167,28 +1354,28 @@ const Pedals: React.FC = () => {
             )}
             <Meta theme={theme} style={{ marginBottom: designTokens.spacing.sm }}>
               {tool
-                ? KINDS[tool].shape === "leads"
-                  ? `${KINDS[tool].label}: click a hole for each end. Esc to stop.`
-                  : `${KINDS[tool].label}: click the hole for its first leg. Esc to stop.`
+                ? `${holding}: click ${KINDS[tool].shape === "leads" ? "a hole for each end, or drag from one to the other" : "the hole for its first leg"}. ${hints}Esc to stop.`
                 : view === VIEWS[1]
-                ? "Shift-click parts, or draw a box round some, to pick them out on the board too. Drag parts and vertical lines to tidy up, or nudge the selected part with the arrow keys."
-                : `Click a part to change it, drag its middle to move it or an end to move just that end, point at anything to measure it. Click again to reach a part underneath.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}${view === BOTH ? " In the schematic, shift-click parts or draw a box round some to pick them out on both." : ""}`}
+                ? "Drag parts and wires to tidy up."
+                : `Click a part to change it, or drag it to move it.${surface === "Perfboard" ? " Silver lines are bare wire soldered underneath." : surface === "Breadboard" ? "" : " This is the board turned over, so left and right swap. Solder the silver lines in bare wire."}`}
             </Meta>
             {target && (
               <>
-                {(!plan || view === VIEWS[0]) && <Target theme={theme}>{toCopy(1)}</Target>}
+                {(!plan || view === VIEWS[0]) && <Target theme={theme} zoom={copyZoom} onZoom={setCopyZoom} grab>{toCopy(copyZoom)}</Target>}
                 <Meta theme={theme} role="status">{progressNote}</Meta>
+                {copy && <LayoutBar><Quiet theme={theme} type="button" onClick={() => drawCopyAs(undefined)}>Put the drawing back how it was</Quiet></LayoutBar>}
               </>
             )}
             <Views ref={views}>
               {view !== VIEWS[1] && (
-                <Sheet theme={theme}>
+                <Sheet theme={theme} zoom={zoom} onZoom={setZoom}>
                   <Board
                     circuit={circuit}
                     netlist={netlist}
                     tool={tool}
                     piece={piece?.id}
                     selected={selected}
+                    picks={picks}
                     hover={hover}
                     heat={heat}
                     progress={progress}
@@ -1197,8 +1384,12 @@ const Pedals: React.FC = () => {
                     surface={surface}
                     zoom={zoom}
                     onPlace={place}
-                    onMove={(id, holes) => change(id, { at: holes })}
-                    onSelect={select}
+                    onMove={(parts) => {
+                      lastKnob.current = null;
+                      edit(parts);
+                    }}
+                    onSelect={setSelected}
+                    onPick={pick}
                     onHover={point}
                     moving={moving}
                     onMoved={() => setMotion(null)}
@@ -1206,9 +1397,9 @@ const Pedals: React.FC = () => {
                 </Sheet>
               )}
               {view !== VIEWS[0] && (
-                <Sheet theme={theme}>
+                <Sheet theme={theme} zoom={zoom} onZoom={setZoom} grab={!!plan}>
                   {plan ? toCopy(zoom) : (
-                    <Schematic layout={layout} onArrange={drawAs} name={circuit.name} netlist={netlist} selected={selected} hover={hover} heat={heat} progress={progress} only={only} zoom={zoom} onSelect={select} onPick={pick} onHover={point} />
+                    <Schematic layout={layout} onArrange={drawAs} name={circuit.name} netlist={netlist} selected={selected} picks={pickedParts} hover={hover} heat={heat} progress={progress} only={only} tints={tints} zoom={zoom} onSelect={setSelected} onPick={(ids, add) => pick(ids, add, endsAt(ids, circuit.parts))} onHover={point} />
                   )}
                 </Sheet>
               )}
@@ -1228,10 +1419,14 @@ const Pedals: React.FC = () => {
               </LayoutBar>
             )}
             {/* Below the drawings, so they stay put between clicks. */}
-            {picks.length > 0 && (
-              <Row theme={theme} role="status">
-                <span>{`${picks.length} ${picks.length === 1 ? "part" : "parts"} picked out: ${picks.slice(0, 12).join(", ")}${picks.length > 12 ? "…" : ""}`}</span>
-                <Quiet theme={theme} type="button" onClick={() => setPicks([])}>Show everything</Quiet>
+            {(picks.length > 0 || Object.values(groups).some((g) => g.length)) && (
+              <Row theme={theme}>
+                {Object.keys(groups).map((key) => {
+                  const size = partsIn(picksOf(groups[key], circuit.parts)).length;
+                  return size > 0 && <Quiet key={key} theme={theme} type="button" aria-label={`Control group ${key}, ${size} selected by it`} onClick={() => recall(key)}><b>{key}</b> · {size}</Quiet>;
+                })}
+                <span role="status">{picks.length > 0 && `${pickedParts.length} selected: ${pickedParts.slice(0, 12).join(", ")}${pickedParts.length > 12 ? "…" : ""}`}</span>
+                {picks.length > 0 && <Quiet theme={theme} type="button" onClick={() => setSelected(null)}>Clear</Quiet>}
               </Row>
             )}
             {circuit.parts.filter((p) => p.kind === "ARD").map((p) => (
@@ -1245,7 +1440,7 @@ const Pedals: React.FC = () => {
               lastKnob.current = null;
               edit(circuit.parts.map(({ face, ...p }) => (faces?.[p.id] ? { ...p, face: faces[p.id] } : p)));
             }} />
-            {circuit.parts.length > 3 && <Sections sections={sections} shown={section} pinned={pinned} onPoint={setPointed} onPin={setPinned} />}
+            {(target ?? circuit).parts.length > 3 && <Sections netlist={target ?? netlist} sections={stages} pointed={section} selected={target ? copyPicks : partsIn(held)} built={target ? (s) => s.parts.every((id) => inPlace?.get(id)) : undefined} tints={tints} onPoint={setPointed} onPick={pickSection} />}
             <Inspector circuit={circuit} opened={opened} selected={selected} job={job} onSelect={setSelected} onChange={change} onModel={swap} onRemove={remove} />
             {!problems.length && <Checks problems={problems} onSelect={reveal} />}
           </Side>

@@ -365,6 +365,12 @@ describe("arranging the schematic by hand", () => {
   const layout = layoutOf(net, drawing);
   const spot = (d: typeof drawing, id: string, unit = "") => d.symbols.filter((s) => s.part.id === id && s.unit === unit).map((s) => [s.x, s.y])[0];
 
+  const spotOf = (d: typeof drawing, { lead, pin }: { lead: string; pin: number }) => {
+    const [x, y] = d.wires.find((w) => w.lead?.lead === lead && w.lead.pin === pin)!.points[0];
+    const s = d.symbols.filter((o) => o.part.id === lead).sort((a, b) => Math.hypot(a.x - x, a.y - y) - Math.hypot(b.x - x, b.y - y))[0];
+    return [s.x, s.y];
+  };
+
   it.each(PRESETS.map((p) => p.name))("redraws %s the same until something moves", (name) => {
     const n = preset(name);
     const auto = drawSchematic(n);
@@ -372,6 +378,15 @@ describe("arranging the schematic by hand", () => {
     const sorted = (d: typeof auto) => d.wires.map((w) => JSON.stringify(w)).sort();
     expect(sorted(again)).toEqual(sorted(auto));
     expect(again.clashes).toEqual([]);
+  });
+
+  it.each(PRESETS.map((p) => p.name))("keeps the wires of %s on the grid", (name) => {
+    const { symbols, wires, power } = drawSchematic(preset(name));
+    const ends = power.map((p) => p.at.join());
+    // Chips have more wires than squares beside them.
+    const crowded = symbols.filter((s) => s.shape === "chip").map((s) => s.part.id);
+    const corners = wires.filter((w) => !ends.includes(w.points[w.points.length - 1].join())).flatMap((w) => w.points.map(([x, y]) => [crowded.includes(w.part!) ? 0 : x, y]));
+    expect(corners.filter((at) => !at.every(Number.isInteger))).toEqual([]);
   });
 
   it("moves only what's dragged, on the grid, and keeps its wires joined", () => {
@@ -383,6 +398,28 @@ describe("arranging the schematic by hand", () => {
     const slid = drawSchematic(net, moved(layout, net, { net: line }, 3, 9));
     expect(slid.trunks[line]).toBe(drawing.trunks[line] + 3);
     slid.wires.filter((w) => w.net === line && w.part).forEach((w) => expect(w.points[w.points.length - 1][0]).toBe(slid.trunks[line]));
+  });
+
+  it("moves the stretch of a wire that runs across, which then goes with its part", () => {
+    const lead = (d: typeof drawing, id: string, pin: number) => d.wires.find((w) => w.lead?.lead === id && w.lead.pin === pin)!;
+    const pins = drawing.wires.flatMap((w) => w.lead ?? []);
+    pins.forEach((from) => [-3, 3].forEach((dy) => {
+      const next = drawSchematic(net, moved(layout, net, from, 5, dy));
+      const [was, is] = [lead(drawing, from.lead, from.pin), lead(next, from.lead, from.pin)];
+      expect(is.points[0]).toEqual(was.points[0]);
+      const end = is.points[is.points.length - 1];
+      expect(end[0]).toBe(drawing.trunks[is.net]);
+      // None can go back through its own part: one that would is put where it goes by itself.
+      expect([from.row + dy, from.row, is.points[0][1] - spotOf(next, from)[1]]).toContain(is.lead!.row);
+      expect(next.symbols).toEqual(drawing.symbols);
+      expect(drawSchematic(net, layoutOf(net, next))).toEqual(next);
+    }));
+    const from = lead(drawing, "R9", 0);
+    const up = moved(layout, net, from.lead!, 0, -3);
+    const along = drawSchematic(net, moved(up, net, { part: "R9" }, 0, 2));
+    expect(lead(along, "R9", 0).points.slice(-1)[0][1]).toBe(from.points.slice(-1)[0][1] - 1);
+    // Put back level with its pin, it's as it was.
+    expect(drawSchematic(net, moved(up, net, lead(drawSchematic(net, up), "R9", 0).lead!, 0, 3)).wires).toEqual(drawing.wires);
   });
 
   it("points out wires that lie on top of each other", () => {

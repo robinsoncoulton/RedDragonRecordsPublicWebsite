@@ -1,6 +1,6 @@
 import { arrange } from "./arrange";
 import { checkCircuit } from "./check";
-import { Step, modelNamed, planSteps, titleOf } from "./edits";
+import { Step, modelNamed, namedIn, partsOf, planSteps, titleOf } from "./edits";
 import { Sim } from "./engine";
 import { MOST, buildNetlist, columnsOf, isFree } from "./netlist";
 import type { Part } from "./parts";
@@ -133,4 +133,28 @@ it("knows parts by their short names", () => {
   expect(problem).toBeUndefined();
   expect(boards[4].find((p) => p.id === "VR3")).toMatchObject({ model: "B (linear)", value: 100e3, name: "Tone" });
   expect(netOf(boards[4], "VR2")[2]).toBe(netOf(boards[4], "VR3")[1]);
+});
+
+it("finds the parts a step or a line is about", () => {
+  expect(namedIn("**Check R1:** it feeds U1 pin 2, not R10.", ["R1", "R10", "R2", "U1"])).toEqual(["R1", "R10", "U1"]);
+  expect(namedIn("Look at R10", ["R1"])).toEqual([]);
+
+  const rat = PRESETS.find((p) => p.name === "ProCo RAT")!;
+  const { parts } = buildNetlist(rat);
+  const ids = parts.map((p) => p.id);
+  const r6 = parts.find((p) => p.id === "R6")!;
+  const net = Math.max(...r6.nets);
+  const there = parts.filter((p) => p.nets.includes(net)).map((p) => p.id);
+  const all = [step({ part: "R7", value: "270" }), step({ do: "add", part: "C90", kind: "C", value: "1n", joins: [`n${net}`, "gnd"] }), step({ do: "wire", part: "wire", joins: [`n${net}`, "gnd"] }), step({ do: "remove", part: "R6" })];
+  const { boards, problem } = planSteps(rat, all);
+  expect(problem).toBeUndefined();
+  expect(partsOf(all[0], boards, 0, ids)).toEqual(["R7"]);
+  // Not on the board yet, so what it will join; then itself.
+  expect(partsOf(all[1], boards, 1, ids)).toEqual(there);
+  expect(partsOf(all[1], boards, 1, [...ids, "C90"])).toEqual(["C90"]);
+  expect(partsOf(all[2], boards, 2, ids)).toEqual(there);
+  expect(partsOf(all[3], boards, 3, ids)).toEqual(["R6"]);
+  // One that can't be done has no board after it.
+  expect(partsOf(step({ part: "R7" }), [rat.parts], 0, ids)).toEqual(["R7"]);
+  expect(partsOf(step({ do: "arrange", part: "board" }), boards, 0, ids)).toEqual([]);
 });

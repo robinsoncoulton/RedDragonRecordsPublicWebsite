@@ -3,7 +3,7 @@ import { Sim } from "./engine";
 import { buildNetlist } from "./netlist";
 import { Circuit } from "./parts";
 import { BLANK, PRESETS } from "./presets";
-import { sectionsOf } from "./sections";
+import { hueOf, sectionsOf } from "./sections";
 
 const split = (circuit: Circuit) => {
   const net = buildNetlist(circuit);
@@ -18,6 +18,12 @@ it.each(PRESETS.map((p) => [p.name, p] as const))("puts every part of the %s in 
   expect(circuit.parts.filter((p) => !jacks.includes(p.kind) && !sections.some((s) => s.parts.includes(p.id))).map((p) => p.id)).toEqual([]);
   expect(new Set(sections.map((s) => s.name)).size).toBe(sections.length);
   sections.forEach((s) => expect(s.about && s.parts.length).toBeTruthy());
+});
+
+it("gives neighbouring sections hues that are easy to tell apart, and never red or green", () => {
+  const hues = Array.from({ length: 40 }, (_, i) => hueOf(i));
+  expect(hues.filter((h) => h < 20 || (h > 95 && h < 175) || h > 335)).toEqual([]);
+  expect(hues.slice(1).filter((h, i) => Math.abs(h - hues[i]) <= 40)).toEqual([]);
 });
 
 it("finds the stages of well-known pedals, in order", () => {

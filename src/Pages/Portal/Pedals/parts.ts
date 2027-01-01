@@ -18,6 +18,8 @@ export interface Drawn {
   at: [number, number][];
   /** For each pin, where its connection's vertical line stands; null for power and ground. */
   lines: (number | null)[];
+  /** For each pin, how far below its symbol's centre its wire runs across, if that was moved by hand. */
+  rows?: (number | null)[];
 }
 
 export interface Part {

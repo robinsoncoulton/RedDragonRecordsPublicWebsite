@@ -23,10 +23,11 @@ export function blocksOf(text: string): Block[] {
   return blocks;
 }
 
-export const Prose: React.FC<{ text: string }> = ({ text }) => (
+/** `item`: what else to put on a list item, given its words. */
+export const Prose: React.FC<{ text: string; item?: (line: string) => React.LiHTMLAttributes<HTMLLIElement> }> = ({ text, item }) => (
   <>
     {blocksOf(text).map(({ list, lines }, i) =>
-      list ? <ul key={i}>{lines.map((line, j) => <li key={j}><Words text={line} /></li>)}</ul> : <p key={i}><Words text={lines[0]} /></p>
+      list ? <ul key={i}>{lines.map((line, j) => <li key={j} {...item?.(line)}><Words text={line} /></li>)}</ul> : <p key={i}><Words text={lines[0]} /></p>
     )}
   </>
 );
