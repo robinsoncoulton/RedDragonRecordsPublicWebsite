@@ -20,6 +20,8 @@ const Sessions = React.lazy(() => import("../Pages/Portal/Sessions"));
 const SessionDetail = React.lazy(() => import("../Pages/Portal/Sessions/SessionDetail"));
 const Invitation = React.lazy(() => import("../Pages/Invitation"));
 const MyFiles = React.lazy(() => import("../Pages/Portal/Files"));
+const Rehearsals = React.lazy(() => import("../Pages/Portal/Rehearsals"));
+const RehearsalDetail = React.lazy(() => import("../Pages/Portal/Rehearsals/RehearsalDetail"));
 const Pedals = React.lazy(() => import("../Pages/Portal/Pedals"));
 
 /** /portal/sessions/:id (with any ?comment=) → /portal/multitracks/:id. */
@@ -92,6 +94,12 @@ export const portalNavItems: MainNavItem[] = [
     matches: (pathname) => pathname.startsWith("/portal/stems"),
   },
   {
+    label: "Rehearsals",
+    path: "/portal/rehearsals",
+    matches: (pathname) => pathname.startsWith("/portal/rehearsals"),
+    adminOnly: true,
+  },
+  {
     label: "Pedals",
     path: "/portal/pedals",
     matches: (pathname) => pathname.startsWith("/portal/pedals"),
@@ -130,6 +138,8 @@ export const appRoutes: { path: string; element: React.ReactNode }[] = [
   { path: "/portal/stems", element: <RequireSession><Sessions stems /></RequireSession> },
   { path: "/portal/stems/:sessionId", element: <RequireSession><SessionDetail /></RequireSession> },
   { path: "/portal/albums/:albumId", element: <RequireSession><AlbumPlayer /></RequireSession> },
+  { path: "/portal/rehearsals", element: <RequireSession admin><Rehearsals /></RequireSession> },
+  { path: "/portal/rehearsals/:rehearsalId", element: <RequireSession admin><RehearsalDetail /></RequireSession> },
   { path: "/portal/pedals", element: <RequireSession admin><Pedals /></RequireSession> },
   { path: "/portal/profile", element: <RequireSession><Profile /></RequireSession> },
 ];

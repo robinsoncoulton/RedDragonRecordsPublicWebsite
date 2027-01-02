@@ -8,6 +8,7 @@ import { getColors } from "../../../Styles/colors";
 import { useTheme } from "../../../Utils/Theme";
 import { ThemedElementProps } from "../../../Utils/Theme/types";
 import { Client, ClientMember, clients, Invitation, MemberRole } from "../../../Api/portal";
+import { useSession } from "../../../Api/session";
 import { FormStatus, TextInput } from "../../Join/styles";
 import { LinkButton, Shell } from "../../Login/styles";
 import { ActionButton, Meta, PageHeading, Panel, SectionTitle, SlideIn, Sweep, useSweep } from "../IndexList";
@@ -77,6 +78,7 @@ const date = (iso: string) => new Date(iso).toLocaleDateString();
 const ClientDetail: React.FC = () => {
   const { theme } = useTheme();
   const { clientId = "" } = useParams();
+  const { user } = useSession();
   const navigate = useNavigate();
   const { go, sweepProps } = useSweep();
   const [client, setClient] = React.useState<Client | null>(null);
@@ -145,7 +147,13 @@ const ClientDetail: React.FC = () => {
               <PageHeading
                 title={client?.displayName ?? " "}
                 summary={[...files.counts, `${members.length} ${members.length === 1 ? "person" : "people"}`].join(" · ")}
-              />
+              >
+                {user?.role === "admin" ? (
+                  <ActionButton theme={theme} type="button" onClick={() => go(`/portal/rehearsals?artist=${clientId}`)}>
+                    Rehearsals
+                  </ActionButton>
+                ) : null}
+              </PageHeading>
 
               <ClientFiles
                 files={files}

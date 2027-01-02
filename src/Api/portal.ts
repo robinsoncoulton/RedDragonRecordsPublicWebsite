@@ -443,3 +443,195 @@ export const pedals = {
     }
   },
 };
+
+// --- Rehearsals (admins only) ---------------------------------------------
+
+export interface Rehearsal {
+  id: string;
+  organisationId: string;
+  /** The client's display name. */
+  artist: string;
+  title: string;
+  description: string | null;
+  /** YYYY-MM-DD. */
+  recordedOn: string;
+  /** `recording`: pieces are still arriving from the device. `joining`: the studio Mac is making one file of them. */
+  status: "uploading" | "recording" | "joining" | "ready";
+  filename: string;
+  sizeBytes: number;
+  durationMs: number | null;
+  createdAt: string;
+}
+
+/** What somebody has changed about a section edge. */
+/** One on its own, with what it was connected from and how making one file of its pieces is going. */
+export interface WholeRehearsal extends Rehearsal {
+  joinedFrom: { id: string; title: string }[];
+  join: { status: "waiting" | "running" | "done" | "failed"; error: string | null } | null;
+}
+
+export interface RehearsalEdge {
+  /** Where the analysis put it. */
+  fromMs: number;
+  /** Where it goes instead. Null if the sections either side were joined. */
+  toMs: number | null;
+  /** What to call the section that starts here, if not what the analysis did. */
+  letter?: string;
+}
+
+/** Times are milliseconds from the start of the recording. */
+export interface RehearsalTake {
+  startMs: number;
+  endMs: number;
+  /** Null when it's too unsteady to say. */
+  bpm: number | null;
+  /** e.g. "C minor"; null when it isn't clear. */
+  key: string | null;
+  /** The same letter is the same material, in any take. Bars assume 4/4. */
+  sections: { letter: string; startMs: number; endMs: number; bars: number }[];
+  /** When each beat falls, and how loud it is along its length, 0–99. Both empty if it was too long to look for sections in. */
+  beats: number[];
+  wave: number[];
+}
+
+/** Something said between takes. `confidence` is 0–1. */
+export interface RehearsalLine {
+  startMs: number;
+  endMs: number;
+  text: string;
+  confidence: number;
+  /** Its place in `voices`; null if it's hard to say. */
+  voice: number | null;
+}
+
+/** `atMs` is when it was said. */
+export interface RehearsalPoint {
+  kind: "decision" | "idea" | "problem" | "next";
+  text: string;
+  atMs: number[];
+}
+
+export interface RehearsalJob<T> {
+  status: "waiting" | "running" | "done" | "failed";
+  error: string | null;
+  /** The newest finished one, even while another runs. */
+  result: T | null;
+}
+
+/** Each is null if it was never asked for. */
+export interface RehearsalAnalysis {
+  /** `ideas` is playing that wasn't a take: trying something out. */
+  music: RehearsalJob<{ durationMs: number; levels: number[]; takes: RehearsalTake[]; ideas: { startMs: number; endMs: number }[] }> | null;
+  speech: RehearsalJob<{ voices: { name: string | null }[]; lines: RehearsalLine[] }> | null;
+  summary: RehearsalJob<{ overview: string; points: RehearsalPoint[] }> | null;
+  edges: RehearsalEdge[];
+  /** Everyone named so far for this artist. */
+  people: string[];
+}
+
+export interface NewRehearsal {
+  organisationId: string;
+  title: string;
+  recordedOn: string;
+  consent: true;
+  filename: string;
+  contentType: string;
+  durationMs?: number;
+}
+
+/** PUTs a piece of a file. XMLHttpRequest because fetch can't say how much has been sent. */
+const putPart = (path: string, body: Blob, onSent: (bytes: number) => void, signal: AbortSignal) =>
+  new Promise<{ partNumber: number; etag: string }>((resolve, reject) => {
+    const xhr = new XMLHttpRequest();
+    const stop = () => xhr.abort();
+    xhr.open("PUT", `${API_URL}${path}`);
+    xhr.withCredentials = true;
+    xhr.responseType = "json";
+    xhr.setRequestHeader("Content-Type", "application/octet-stream");
+    xhr.upload.onprogress = (e) => onSent(e.loaded);
+    xhr.onload = () =>
+      xhr.status === 200 ? resolve(xhr.response.data) : reject(new ApiError(xhr.status, xhr.response?.error?.code ?? "UNKNOWN", xhr.response?.error?.message ?? "The upload failed."));
+    xhr.onerror = () => reject(new ApiError(0, "OFFLINE", "The connection dropped. Check it and try again."));
+    xhr.onabort = () => reject(new ApiError(0, "CANCELLED", "Upload cancelled."));
+    xhr.onloadend = () => signal.removeEventListener("abort", stop);
+    signal.addEventListener("abort", stop);
+    if (signal.aborted) stop();
+    else xhr.send(body);
+  });
+
+const PART_TRIES = 5;
+/** Long, because 10 seconds of sound can take minutes on a bad connection, but a stalled one has to give up some time. */
+const PIECE_TIMEOUT_MS = 3 * 60_000;
+
+export const rehearsals = {
+  /** Newest first. */
+  list: async (organisationId?: string) =>
+    (await api<{ data: Rehearsal[] }>(`/rehearsals${organisationId ? `?organisationId=${organisationId}` : ""}`)).data,
+  get: async (id: string) => (await api<{ data: WholeRehearsal }>(`/rehearsals/${id}`)).data,
+  /** For one recorded here. Safe to ask again with the same id. */
+  startLive: (details: Pick<NewRehearsal, "organisationId" | "title" | "recordedOn" | "consent"> & { id: string }) => api<{ data: Rehearsal }>("/rehearsals/live", details),
+  /** Safe to send again. */
+  sendPiece: async (id: string, run: number, number: number, bytes: ArrayBuffer): Promise<void> => {
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), PIECE_TIMEOUT_MS);
+    try {
+      const res = await fetch(`${API_URL}/rehearsals/${id}/pieces/${run}/${number}`, {
+        method: "PUT",
+        credentials: "include",
+        headers: { "Content-Type": "application/octet-stream" },
+        body: bytes,
+        signal: controller.signal,
+      }).catch(() => {
+        throw new ApiError(0, "OFFLINE", "The connection dropped.");
+      });
+      if (res.ok) return;
+      const body = await res.json().catch(() => null);
+      throw new ApiError(res.status, body?.error?.code ?? "UNKNOWN", body?.error?.message ?? "The upload failed.");
+    } finally {
+      clearTimeout(timer);
+    }
+  },
+  /** Makes one recording of the pieces that have arrived, then analyses it. */
+  join: async (id: string) => (await api<{ data: Rehearsal }>(`/rehearsals/${id}/join`, undefined, "POST")).data,
+  /** Makes one rehearsal of two. They come back if it's separated. */
+  connect: async (firstId: string, secondId: string) => (await api<{ data: Rehearsal }>("/rehearsals/connect", { firstId, secondId })).data,
+  separate: (id: string) => api<null>(`/rehearsals/${id}/separate`, undefined, "POST"),
+  update: async (id: string, details: Partial<Pick<Rehearsal, "title" | "description" | "recordedOn">>) =>
+    (await api<{ data: Rehearsal }>(`/rehearsals/${id}`, details, "PATCH")).data,
+  delete: (id: string) => api<null>(`/rehearsals/${id}`, undefined, "DELETE"),
+  streamUrl: (id: string) => `${API_URL}/rehearsals/${id}/stream`,
+  analysis: async (id: string) => (await api<{ data: RehearsalAnalysis }>(`/rehearsals/${id}/analysis`)).data,
+  analyse: async (id: string, stage: "music" | "speech") =>
+    (await api<{ data: RehearsalAnalysis }>(`/rehearsals/${id}/analysis/${stage}`, undefined, "POST")).data,
+  saveEdges: (id: string, edges: RehearsalEdge[]) => api<{ data: RehearsalEdge[] }>(`/rehearsals/${id}/edges`, edges, "PUT"),
+  /** Sends the transcript's text to OpenAI. */
+  summarise: async (id: string) => (await api<{ data: RehearsalAnalysis }>(`/rehearsals/${id}/summary`, undefined, "POST")).data,
+  /** Whoever it is will be recognised in the artist's other rehearsals. Null if it isn't who it was taken for. */
+  nameVoice: async (id: string, number: number, name: string | null) =>
+    (await api<{ data: RehearsalAnalysis }>(`/rehearsals/${id}/voices/${number}`, { name }, "PUT")).data,
+  /** `onProgress` gets 0–1. A part that fails is tried again; if the upload fails for good, nothing is left behind. */
+  upload: async (file: File, details: NewRehearsal, onProgress: (done: number) => void, signal: AbortSignal): Promise<Rehearsal> => {
+    const { id, partSize, partCount } = (await api<{ data: { id: string; partSize: number; partCount: number } }>("/rehearsals", { ...details, sizeBytes: file.size })).data;
+    try {
+      const parts: { partNumber: number; etag: string }[] = [];
+      for (let n = 1; n <= partCount; n++) {
+        const from = (n - 1) * partSize;
+        for (let attempt = 1; ; attempt++) {
+          try {
+            parts.push(await putPart(`/rehearsals/${id}/parts/${n}`, file.slice(from, from + partSize), (sent) => onProgress((from + sent) / file.size), signal));
+            break;
+          } catch (e) {
+            const passing = e instanceof ApiError && e.code !== "CANCELLED" && (e.status === 0 || e.status === 429 || e.status >= 500);
+            if (!passing || attempt === PART_TRIES) throw e;
+            await new Promise((r) => setTimeout(r, 1000 * 2 ** attempt));
+          }
+        }
+      }
+      return (await api<{ data: Rehearsal }>(`/rehearsals/${id}/complete`, { parts })).data;
+    } catch (e) {
+      // The server clears it within a day if this doesn't get through.
+      await api(`/rehearsals/${id}`, undefined, "DELETE").catch(() => {});
+      throw e;
+    }
+  },
+};
